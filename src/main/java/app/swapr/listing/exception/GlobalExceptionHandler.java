@@ -2,6 +2,7 @@ package app.swapr.listing.exception;
 
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -30,6 +31,11 @@ class GlobalExceptionHandler {
   @ExceptionHandler(ConflictException.class)
   ProblemDetail conflict(ConflictException exception, HttpServletRequest request) {
     return problem(HttpStatus.CONFLICT, exception.getMessage(), request);
+  }
+
+  @ExceptionHandler(OptimisticLockingFailureException.class)
+  ProblemDetail staleListing(OptimisticLockingFailureException exception, HttpServletRequest request) {
+    return problem(HttpStatus.CONFLICT, "The listing changed while this request ran. Load it and retry.", request);
   }
 
   @ExceptionHandler(TaxonomyUnavailableException.class)

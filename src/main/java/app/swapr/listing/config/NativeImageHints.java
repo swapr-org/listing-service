@@ -18,6 +18,7 @@ import org.springframework.aot.hint.BindingReflectionHintsRegistrar;
 import org.springframework.aot.hint.MemberCategory;
 import org.springframework.aot.hint.RuntimeHints;
 import org.springframework.aot.hint.RuntimeHintsRegistrar;
+import org.springframework.aot.hint.TypeReference;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.ImportRuntimeHints;
 
@@ -34,5 +35,7 @@ class NativeImageHints implements RuntimeHintsRegistrar {
         Condition.class, ValueBand.class, ListingStatus.class);
     hints.reflection().registerType(Geometry.class, MemberCategory.values());
     hints.reflection().registerType(Point.class, MemberCategory.values());
+    hints.reflection().registerType(TypeReference.of("org.hibernate.spatial.HSMessageLogger_$logger"),
+        MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS);
   }
 }

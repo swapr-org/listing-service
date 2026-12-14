@@ -6,6 +6,7 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import java.time.Instant;
 import java.util.UUID;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -25,6 +26,9 @@ public class Listing {
 
   @Id
   private UUID id;
+
+  @Version
+  private Long version;
 
   @Column(name = "owner_id")
   private UUID ownerId;
