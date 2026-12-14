@@ -3,8 +3,10 @@ package app.swapr.listing;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import app.swapr.listing.repository.ListingRepository;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -17,6 +19,7 @@ import org.springframework.boot.health.actuate.endpoint.HealthDescriptor;
 import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
 import org.springframework.boot.health.contributor.Status;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import software.amazon.awssdk.core.exception.SdkClientException;
@@ -28,6 +31,7 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
 @SpringBootTest(properties = {
     ListingServiceApplicationTest.NO_DATABASE,
     "INTERNAL_TOKEN=test-internal-token",
+    "USER_SERVICE_URL=https://user-service.test",
     "SUPABASE_URL=https://test-project.supabase.co",
     "CORS_ALLOWED_ORIGINS=https://qa.swapr.test",
     "PHOTO_BUCKET=swapr-test-photos",
@@ -41,6 +45,9 @@ class ListingServiceApplicationTest {
 
   @MockitoBean
   private S3Client s3;
+
+  @MockitoBean
+  private ListingRepository listingRepository;
 
   @Autowired
   private HealthEndpoint health;
@@ -85,10 +92,13 @@ class ListingServiceApplicationTest {
   void failsToStartWhenPhotoBucketSettingIsEmpty(String emptySetting) {
     SpringApplicationBuilder app = new SpringApplicationBuilder(ListingServiceApplication.class)
         .profiles("qa")
+        .initializers(context -> ((GenericApplicationContext) context)
+            .registerBean(ListingRepository.class, () -> mock(ListingRepository.class)))
         .properties(
             NO_DATABASE,
             "server.port=0",
             "INTERNAL_TOKEN=test-internal-token",
+            "USER_SERVICE_URL=https://user-service.test",
             "SUPABASE_URL=https://test-project.supabase.co",
             "PHOTO_BUCKET=swapr-test-photos",
             "AWS_REGION=eu-west-2",

@@ -1,0 +1,293 @@
+package app.swapr.listing.service;
+
+import app.swapr.listing.dto.ListingPage;
+import app.swapr.listing.dto.ListingRequest;
+import app.swapr.listing.dto.ListingResponse;
+import app.swapr.listing.dto.ListingView;
+import app.swapr.listing.dto.LocationRequest;
+import app.swapr.listing.dto.PublicListingResponse;
+import app.swapr.listing.exception.ConflictException;
+import app.swapr.listing.exception.FieldError;
+import app.swapr.listing.exception.ForbiddenException;
+import app.swapr.listing.exception.NotFoundException;
+import app.swapr.listing.exception.TaxonomyUnavailableException;
+import app.swapr.listing.exception.ValidationException;
+import app.swapr.listing.model.Condition;
+import app.swapr.listing.model.Listing;
+import app.swapr.listing.model.ListingStatus;
+import app.swapr.listing.model.ValueBand;
+import app.swapr.listing.repository.ListingRepository;
+import app.swapr.listing.util.TrimmedText;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+@Transactional
+class ListingServiceImpl implements ListingService {
+
+  private static final int MAX_TITLE_LENGTH = 80;
+  private static final int MAX_DESCRIPTION_LENGTH = 2000;
+  private static final int MAX_CITY_LENGTH = 100;
+  private static final int MAX_REGION_LENGTH = 100;
+  private static final int COUNTRY_CODE_LENGTH = 2;
+  private static final double MAX_LATITUDE = 90;
+  private static final double MAX_LONGITUDE = 180;
+  private static final int DEFAULT_LIMIT = 20;
+  private static final int MAX_LIMIT = 50;
+  private static final String CURSOR_SEPARATOR = "|";
+  private static final Pattern COUNTRY_CODE = Pattern.compile("\\p{L}{" + COUNTRY_CODE_LENGTH + "}");
+
+  private final ListingRepository listingRepository;
+  private final TaxonomyClient taxonomyClient;
+  private final Clock clock;
+
+  ListingServiceImpl(ListingRepository listingRepository, TaxonomyClient taxonomyClient, Clock clock) {
+    this.listingRepository = listingRepository;
+    this.taxonomyClient = taxonomyClient;
+    this.clock = clock;
+  }
+
+  @Override
+  public ListingResponse create(UUID callerId, String bearerToken, ListingRequest request)
+      throws ValidationException, TaxonomyUnavailableException {
+    Listing.Details details = validDetails(bearerToken, request);
+    Listing listing = new Listing(UUID.randomUUID(), callerId, details, now());
+    listingRepository.save(listing);
+    return ListingResponse.from(listing);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public ListingView get(UUID callerId, UUID id) throws NotFoundException {
+    Listing listing = listingRepository.findById(id).orElseThrow(ListingServiceImpl::notFound);
+    if (listing.ownerId().equals(callerId)) {
+      return ListingResponse.from(listing);
+    }
+    if (listing.status() != ListingStatus.AVAILABLE) {
+      throw notFound();
+    }
+    return PublicListingResponse.from(listing);
+  }
+
+  @Override
+  public ListingResponse update(UUID callerId, String bearerToken, UUID id, ListingRequest request)
+      throws NotFoundException, ForbiddenException, ConflictException, ValidationException,
+      TaxonomyUnavailableException {
+    Listing listing = ownedBy(callerId, id);
+    if (listing.status() != ListingStatus.AVAILABLE) {
+      throw new ConflictException("Only an available listing can be edited.");
+    }
+    listing.replace(validDetails(bearerToken, request), now());
+    listingRepository.save(listing);
+    return ListingResponse.from(listing);
+  }
+
+  @Override
+  public void withdraw(UUID callerId, UUID id) throws NotFoundException, ForbiddenException, ConflictException {
+    Listing listing = ownedBy(callerId, id);
+    if (listing.status() == ListingStatus.WITHDRAWN) {
+      return;
+    }
+    if (listing.status() == ListingStatus.TRADED) {
+      throw new ConflictException("A traded listing cannot be withdrawn.");
+    }
+    listing.withdraw(now());
+    listingRepository.save(listing);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public ListingPage mine(UUID callerId, String cursor, Integer limit) throws ValidationException {
+    int size = limit == null ? DEFAULT_LIMIT : limit;
+    List<FieldError> errors = new ArrayList<>();
+    if (size < 1 || size > MAX_LIMIT) {
+      errors.add(new FieldError("limit", "must be a whole number from 1 to " + MAX_LIMIT));
+    }
+    Optional<Position> after = cursor == null ? Optional.empty() : Position.decode(cursor);
+    if (cursor != null && after.isEmpty()) {
+      errors.add(new FieldError("cursor", "is not a valid cursor"));
+    }
+    if (!errors.isEmpty()) {
+      throw new ValidationException(errors);
+    }
+    PageRequest window = PageRequest.ofSize(size + 1);
+    List<Listing> rows = after
+        .map(p -> listingRepository.pageAfter(callerId, p.createdAt(), p.id(), window))
+        .orElseGet(() -> listingRepository.firstPage(callerId, window));
+    List<Listing> items = rows.size() > size ? rows.subList(0, size) : rows;
+    String nextCursor = rows.size() > size ? Position.of(items.get(size - 1)).encode() : null;
+    return new ListingPage(items.stream().map(ListingResponse::from).toList(), nextCursor);
+  }
+
+  @Override
+  public void deleteAllByOwner(UUID ownerId) {
+    listingRepository.deleteAllByOwner(ownerId);
+  }
+
+  private Listing ownedBy(UUID callerId, UUID id) throws NotFoundException, ForbiddenException {
+    Listing listing = listingRepository.findById(id).orElseThrow(ListingServiceImpl::notFound);
+    if (!listing.ownerId().equals(callerId)) {
+      if (listing.status() != ListingStatus.AVAILABLE) {
+        throw notFound();
+      }
+      throw new ForbiddenException("You can only change your own listings.");
+    }
+    return listing;
+  }
+
+  private Instant now() {
+    return clock.instant().truncatedTo(ChronoUnit.MICROS);
+  }
+
+  private static NotFoundException notFound() {
+    return new NotFoundException("Listing not found.");
+  }
+
+  private Listing.Details validDetails(String bearerToken, ListingRequest request)
+      throws ValidationException, TaxonomyUnavailableException {
+    List<FieldError> errors = new ArrayList<>();
+    final String title = validText(request.title(), "title", MAX_TITLE_LENGTH, errors);
+    final String description = validText(request.description(), "description", MAX_DESCRIPTION_LENGTH, errors);
+    Optional<UUID> categoryId = validCategoryId(request.categoryId(), errors);
+    final Condition condition = validEnum(Condition.class, request.condition(), "condition", errors);
+    final ValueBand valueBand = validEnum(ValueBand.class, request.valueBand(), "valueBand", errors);
+    LocationRequest location = request.location();
+    Listing.Details place = null;
+    if (location == null) {
+      errors.add(new FieldError("location", "is required"));
+    } else {
+      place = validLocation(location, errors);
+    }
+    if (!errors.isEmpty()) {
+      throw new ValidationException(errors);
+    }
+    if (!taxonomyClient.isLeaf(bearerToken, categoryId.orElseThrow())) {
+      throw new ValidationException(List.of(new FieldError("categoryId", "must be the ID of a leaf category")));
+    }
+    return new Listing.Details(title, description, categoryId.get(), condition, valueBand, place.latitude(),
+        place.longitude(), place.cityName(), place.region(), place.countryCode());
+  }
+
+  private static Listing.Details validLocation(LocationRequest location, List<FieldError> errors) {
+    Double latitude = validCoordinate(location.latitude(), "location.latitude", MAX_LATITUDE, errors);
+    Double longitude = validCoordinate(location.longitude(), "location.longitude", MAX_LONGITUDE, errors);
+    String city = validText(location.city(), "location.city", MAX_CITY_LENGTH, errors);
+    String region = validRegion(location.region(), errors);
+    String countryCode = validCountryCode(location.countryCode(), errors);
+    return new Listing.Details(null, null, null, null, null, latitude == null ? 0 : latitude,
+        longitude == null ? 0 : longitude, city, region, countryCode);
+  }
+
+  private static String validText(String raw, String field, int max, List<FieldError> errors) {
+    if (raw == null) {
+      errors.add(new FieldError(field, "is required"));
+      return null;
+    }
+    TrimmedText text = TrimmedText.of(raw);
+    if (text.length() < 1 || text.length() > max) {
+      errors.add(new FieldError(field, "must be 1 to " + max + " characters after trimming spaces"));
+      return null;
+    }
+    return text.value();
+  }
+
+  private static String validRegion(String raw, List<FieldError> errors) {
+    if (raw == null) {
+      return null;
+    }
+    TrimmedText text = TrimmedText.of(raw);
+    if (text.length() > MAX_REGION_LENGTH) {
+      errors.add(new FieldError("location.region",
+          "must be at most " + MAX_REGION_LENGTH + " characters after trimming spaces"));
+      return null;
+    }
+    return text.length() == 0 ? null : text.value();
+  }
+
+  private static String validCountryCode(String raw, List<FieldError> errors) {
+    if (raw == null) {
+      errors.add(new FieldError("location.countryCode", "is required"));
+      return null;
+    }
+    if (!COUNTRY_CODE.matcher(raw).matches()) {
+      errors.add(new FieldError("location.countryCode", "must be exactly " + COUNTRY_CODE_LENGTH + " letters"));
+      return null;
+    }
+    return raw.toUpperCase(java.util.Locale.ROOT);
+  }
+
+  private static Double validCoordinate(Double raw, String field, double limit, List<FieldError> errors) {
+    if (raw == null) {
+      errors.add(new FieldError(field, "is required"));
+      return null;
+    }
+    if (raw.isNaN() || Math.abs(raw) > limit) {
+      errors.add(new FieldError(field, "must be a number from -" + (int) limit + " to " + (int) limit));
+      return null;
+    }
+    return raw;
+  }
+
+  private static Optional<UUID> validCategoryId(String raw, List<FieldError> errors) {
+    if (raw == null) {
+      errors.add(new FieldError("categoryId", "is required"));
+      return Optional.empty();
+    }
+    try {
+      return Optional.of(UUID.fromString(raw));
+    } catch (IllegalArgumentException e) {
+      errors.add(new FieldError("categoryId", "must be the ID of a leaf category"));
+      return Optional.empty();
+    }
+  }
+
+  private static <E extends Enum<E>> E validEnum(Class<E> type, String raw, String field,
+      List<FieldError> errors) {
+    if (raw == null) {
+      errors.add(new FieldError(field, "is required"));
+      return null;
+    }
+    try {
+      return Enum.valueOf(type, raw);
+    } catch (IllegalArgumentException e) {
+      String names = String.join(", ", Arrays.stream(type.getEnumConstants()).map(Enum::name).toList());
+      errors.add(new FieldError(field, "must be one of " + names));
+      return null;
+    }
+  }
+
+  private record Position(Instant createdAt, UUID id) {
+
+    static Position of(Listing listing) {
+      return new Position(listing.createdAt(), listing.id());
+    }
+
+    String encode() {
+      return Base64.getUrlEncoder().withoutPadding()
+          .encodeToString((createdAt + CURSOR_SEPARATOR + id).getBytes(StandardCharsets.UTF_8));
+    }
+
+    static Optional<Position> decode(String cursor) {
+      try {
+        String text = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
+        int split = text.indexOf(CURSOR_SEPARATOR);
+        return Optional.of(new Position(Instant.parse(text.substring(0, split)),
+            UUID.fromString(text.substring(split + 1))));
+      } catch (RuntimeException e) {
+        return Optional.empty();
+      }
+    }
+  }
+}

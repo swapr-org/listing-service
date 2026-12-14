@@ -49,6 +49,7 @@ management:
 
 swapr:
   internal-token: ${INTERNAL_TOKEN:}
+  user-service-url: ${USER_SERVICE_URL:}
   cors-allowed-origins: ${CORS_ALLOWED_ORIGINS:}
   photos:
     bucket: ${PHOTO_BUCKET:}

@@ -1,0 +1,38 @@
+package app.swapr.listing.config;
+
+import app.swapr.listing.dto.CategoryNode;
+import app.swapr.listing.dto.CityResponse;
+import app.swapr.listing.dto.ListingPage;
+import app.swapr.listing.dto.ListingRequest;
+import app.swapr.listing.dto.ListingResponse;
+import app.swapr.listing.dto.LocationRequest;
+import app.swapr.listing.dto.PublicListingResponse;
+import app.swapr.listing.exception.FieldError;
+import app.swapr.listing.model.Condition;
+import app.swapr.listing.model.ListingStatus;
+import app.swapr.listing.model.ValueBand;
+import java.util.UUID;
+import org.locationtech.jts.geom.Geometry;
+import org.locationtech.jts.geom.Point;
+import org.springframework.aot.hint.BindingReflectionHintsRegistrar;
+import org.springframework.aot.hint.MemberCategory;
+import org.springframework.aot.hint.RuntimeHints;
+import org.springframework.aot.hint.RuntimeHintsRegistrar;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.ImportRuntimeHints;
+
+@Configuration(proxyBeanMethods = false)
+@ImportRuntimeHints(NativeImageHints.class)
+class NativeImageHints implements RuntimeHintsRegistrar {
+
+  @Override
+  public void registerHints(RuntimeHints hints, ClassLoader classLoader) {
+    hints.reflection().registerType(UUID[].class);
+    new BindingReflectionHintsRegistrar().registerReflectionHints(hints.reflection(),
+        FieldError.class, ListingRequest.class, LocationRequest.class, ListingResponse.class,
+        PublicListingResponse.class, CityResponse.class, ListingPage.class, CategoryNode.class,
+        Condition.class, ValueBand.class, ListingStatus.class);
+    hints.reflection().registerType(Geometry.class, MemberCategory.values());
+    hints.reflection().registerType(Point.class, MemberCategory.values());
+  }
+}

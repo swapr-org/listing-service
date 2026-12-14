@@ -1,0 +1,37 @@
+package app.swapr.listing.service;
+
+import app.swapr.listing.dto.ListingPage;
+import app.swapr.listing.dto.ListingRequest;
+import app.swapr.listing.dto.ListingResponse;
+import app.swapr.listing.dto.ListingView;
+import app.swapr.listing.exception.ConflictException;
+import app.swapr.listing.exception.ForbiddenException;
+import app.swapr.listing.exception.NotFoundException;
+import app.swapr.listing.exception.TaxonomyUnavailableException;
+import app.swapr.listing.exception.ValidationException;
+import java.util.UUID;
+
+/** Creates, edits, withdraws and reads listings. */
+public interface ListingService {
+
+  /** Creates an available listing owned by the caller. */
+  ListingResponse create(UUID callerId, String bearerToken, ListingRequest request)
+      throws ValidationException, TaxonomyUnavailableException;
+
+  /** Returns the owner view to the owner and the public view of an available listing to anyone else. */
+  ListingView get(UUID callerId, UUID id) throws NotFoundException;
+
+  /** Replaces the editable fields of the caller's available listing. */
+  ListingResponse update(UUID callerId, String bearerToken, UUID id, ListingRequest request)
+      throws NotFoundException, ForbiddenException, ConflictException, ValidationException,
+      TaxonomyUnavailableException;
+
+  /** Withdraws the caller's listing; withdrawing a withdrawn listing changes nothing. */
+  void withdraw(UUID callerId, UUID id) throws NotFoundException, ForbiddenException, ConflictException;
+
+  /** Returns a page of the caller's listings in every status, newest first. */
+  ListingPage mine(UUID callerId, String cursor, Integer limit) throws ValidationException;
+
+  /** Hard-deletes every listing the user owns. */
+  void deleteAllByOwner(UUID ownerId);
+}
