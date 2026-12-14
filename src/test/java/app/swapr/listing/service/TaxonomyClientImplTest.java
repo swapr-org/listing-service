@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withNoContent;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
@@ -22,6 +23,7 @@ class TaxonomyClientImplTest {
   private static final UUID BRANCH = UUID.randomUUID();
   private static final UUID DEEP_LEAF = UUID.randomUUID();
   private static final UUID SHALLOW_LEAF = UUID.randomUUID();
+  private static final UUID NEW_LEAF = UUID.randomUUID();
   private static final String TREE =
       """
       [{"id":"%s","name":"Sport","leaf":false,"children":[
@@ -29,6 +31,12 @@ class TaxonomyClientImplTest {
           {"id":"%s","name":"Bouldering","leaf":true,"children":[]}]},
         {"id":"%s","name":"Skates","leaf":true,"children":[]}]}]
       """.formatted(ROOT, BRANCH, DEEP_LEAF, SHALLOW_LEAF);
+  private static final String GROWN_TREE =
+      """
+      [{"id":"%s","name":"Sport","leaf":false,"children":[
+        {"id":"%s","name":"Skates","leaf":true,"children":[]},
+        {"id":"%s","name":"Scooters","leaf":true,"children":[]}]}]
+      """.formatted(ROOT, SHALLOW_LEAF, NEW_LEAF);
 
   private MockRestServiceServer server;
   private TaxonomyClient taxonomyClient;
@@ -41,16 +49,37 @@ class TaxonomyClientImplTest {
   }
 
   @Test
-  void collectsLeavesFromNestedTreeAndForwardsCallerToken() {
+  void collectsLeavesFromNestedTreeForwardsCallerTokenAndCachesThem() {
     server.expect(requestTo("http://user-service/v1/taxonomy"))
         .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer caller-token"))
         .andRespond(withSuccess(TREE, MediaType.APPLICATION_JSON));
 
     assertThat(taxonomyClient.isLeaf("caller-token", DEEP_LEAF)).isTrue();
     assertThat(taxonomyClient.isLeaf("caller-token", SHALLOW_LEAF)).isTrue();
-    assertThat(taxonomyClient.isLeaf("caller-token", BRANCH)).isFalse();
-    assertThat(taxonomyClient.isLeaf("caller-token", UUID.randomUUID())).isFalse();
     server.verify();
+  }
+
+  @Test
+  void idMissingFromCacheIsCheckedAgainstFreshTaxonomyOnce() {
+    server.expect(requestTo("http://user-service/v1/taxonomy"))
+        .andRespond(withSuccess(TREE, MediaType.APPLICATION_JSON));
+    server.expect(requestTo("http://user-service/v1/taxonomy"))
+        .andRespond(withSuccess(GROWN_TREE, MediaType.APPLICATION_JSON));
+    server.expect(requestTo("http://user-service/v1/taxonomy"))
+        .andRespond(withSuccess(GROWN_TREE, MediaType.APPLICATION_JSON));
+
+    assertThat(taxonomyClient.isLeaf("t", SHALLOW_LEAF)).isTrue();
+    assertThat(taxonomyClient.isLeaf("t", NEW_LEAF)).isTrue();
+    assertThat(taxonomyClient.isLeaf("t", BRANCH)).isFalse();
+    server.verify();
+  }
+
+  @Test
+  void emptyBodyBecomesUnavailable() {
+    server.expect(requestTo("http://user-service/v1/taxonomy")).andRespond(withNoContent());
+
+    assertThatThrownBy(() -> taxonomyClient.isLeaf("t", DEEP_LEAF))
+        .isInstanceOf(TaxonomyUnavailableException.class);
   }
 
   @Test

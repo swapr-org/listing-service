@@ -27,11 +27,12 @@ class TaxonomyClientImpl implements TaxonomyClient {
   @Override
   public boolean isLeaf(String bearerToken, UUID categoryId) throws TaxonomyUnavailableException {
     Set<UUID> known = leafIds;
-    if (known == null) {
-      known = fetchLeafIds(bearerToken);
-      leafIds = known;
+    if (known != null && known.contains(categoryId)) {
+      return true;
     }
-    return known.contains(categoryId);
+    Set<UUID> fresh = fetchLeafIds(bearerToken);
+    leafIds = fresh;
+    return fresh.contains(categoryId);
   }
 
   private Set<UUID> fetchLeafIds(String bearerToken) throws TaxonomyUnavailableException {
@@ -41,6 +42,9 @@ class TaxonomyClientImpl implements TaxonomyClient {
           .header(HttpHeaders.AUTHORIZATION, "Bearer " + bearerToken)
           .retrieve()
           .body(new ParameterizedTypeReference<List<CategoryNode>>() { });
+      if (tree == null) {
+        throw new TaxonomyUnavailableException(UNAVAILABLE);
+      }
       Set<UUID> ids = new HashSet<>();
       collectLeaves(tree, ids);
       return Set.copyOf(ids);
