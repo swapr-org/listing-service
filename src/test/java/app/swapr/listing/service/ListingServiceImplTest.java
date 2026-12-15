@@ -1,0 +1,433 @@
+package app.swapr.listing.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import app.swapr.listing.dto.ListingPage;
+import app.swapr.listing.dto.ListingRequest;
+import app.swapr.listing.dto.ListingResponse;
+import app.swapr.listing.dto.ListingView;
+import app.swapr.listing.dto.LocationRequest;
+import app.swapr.listing.dto.PublicListingResponse;
+import app.swapr.listing.exception.ConflictException;
+import app.swapr.listing.exception.FieldError;
+import app.swapr.listing.exception.ForbiddenException;
+import app.swapr.listing.exception.NotFoundException;
+import app.swapr.listing.exception.TaxonomyUnavailableException;
+import app.swapr.listing.exception.ValidationException;
+import app.swapr.listing.model.Condition;
+import app.swapr.listing.model.Listing;
+import app.swapr.listing.model.ListingStatus;
+import app.swapr.listing.model.ValueBand;
+import app.swapr.listing.repository.ListingRepository;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Base64;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Pageable;
+import org.springframework.test.util.ReflectionTestUtils;
+
+@ExtendWith(MockitoExtension.class)
+class ListingServiceImplTest {
+
+  private static final UUID OWNER = UUID.randomUUID();
+  private static final UUID OTHER = UUID.randomUUID();
+  private static final UUID CATEGORY = UUID.randomUUID();
+  private static final UUID LISTING_ID = UUID.randomUUID();
+  private static final String TOKEN = "caller-token";
+  private static final Instant CREATED = Instant.parse("2026-01-01T10:00:00Z");
+  private static final Instant NOW = Instant.parse("2026-02-02T12:30:00Z");
+
+  @Mock
+  private ListingRepository listingRepository;
+
+  @Mock
+  private TaxonomyClient taxonomyClient;
+
+  private ListingService listingService;
+
+  @BeforeEach
+  void setUp() {
+    Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+    listingService = new ListingServiceImpl(listingRepository, taxonomyClient, clock);
+  }
+
+  @Test
+  void createSavesAnAvailableListingWithCleanedFields() {
+    when(taxonomyClient.isLeaf(TOKEN, CATEGORY)).thenReturn(true);
+    ListingRequest request = request("  Bike  ", " Red ", CATEGORY.toString(), "GOOD", "FROM_25_TO_75",
+        new LocationRequest(47.37, 8.54, " Zurich ", "   ", "ch"));
+
+    ListingResponse response = listingService.create(OWNER, TOKEN, request);
+
+    ArgumentCaptor<Listing> saved = ArgumentCaptor.forClass(Listing.class);
+    verify(listingRepository).save(saved.capture());
+    Listing listing = saved.getValue();
+    assertThat(listing.id()).isNotNull();
+    assertThat(listing.ownerId()).isEqualTo(OWNER);
+    assertThat(listing.title()).isEqualTo("Bike");
+    assertThat(listing.description()).isEqualTo("Red");
+    assertThat(listing.categoryId()).isEqualTo(CATEGORY);
+    assertThat(listing.condition()).isEqualTo(Condition.GOOD);
+    assertThat(listing.valueBand()).isEqualTo(ValueBand.FROM_25_TO_75);
+    assertThat(listing.status()).isEqualTo(ListingStatus.AVAILABLE);
+    assertThat(listing.location().getX()).isEqualTo(8.54);
+    assertThat(listing.location().getY()).isEqualTo(47.37);
+    assertThat(listing.location().getSRID()).isEqualTo(4326);
+    assertThat(listing.cityName()).isEqualTo("Zurich");
+    assertThat(listing.region()).isNull();
+    assertThat(listing.countryCode()).isEqualTo("CH");
+    assertThat(listing.createdAt()).isEqualTo(NOW);
+    assertThat(listing.updatedAt()).isEqualTo(NOW);
+    assertThat(response.id()).isEqualTo(listing.id());
+    assertThat(response.status()).isEqualTo(ListingStatus.AVAILABLE);
+    assertThat(response.valueBand()).isEqualTo(ValueBand.FROM_25_TO_75);
+    assertThat(response.city().name()).isEqualTo("Zurich");
+    assertThat(response.city().region()).isNull();
+  }
+
+  @Test
+  void createReportsEveryInvalidFieldWithoutCallingTheTaxonomy() {
+    ListingRequest request = request("   ", "d".repeat(2001), CATEGORY.toString(), "BROKEN", null,
+        new LocationRequest(91.0, null, "", "r".repeat(101), "CHE"));
+
+    assertThatThrownBy(() -> listingService.create(OWNER, TOKEN, request))
+        .isInstanceOf(ValidationException.class)
+        .extracting(e -> ((ValidationException) e).errors())
+        .isEqualTo(List.of(
+            new FieldError("title", "must be 1 to 80 characters after trimming spaces"),
+            new FieldError("description", "must be 1 to 2000 characters after trimming spaces"),
+            new FieldError("condition", "must be one of NEW, LIKE_NEW, GOOD, FAIR, POOR"),
+            new FieldError("valueBand", "is required"),
+            new FieldError("location.latitude", "must be a number from -90 to 90"),
+            new FieldError("location.longitude", "is required"),
+            new FieldError("location.city", "must be 1 to 100 characters after trimming spaces"),
+            new FieldError("location.region", "must be at most 100 characters after trimming spaces"),
+            new FieldError("location.countryCode", "must be exactly 2 letters")));
+    verifyNoInteractions(taxonomyClient, listingRepository);
+  }
+
+  @Test
+  void createRequiresEveryFieldAndTheLocation() {
+    ListingRequest request = request(null, null, null, null, null, null);
+
+    assertThatThrownBy(() -> listingService.create(OWNER, TOKEN, request))
+        .isInstanceOf(ValidationException.class)
+        .extracting(e -> ((ValidationException) e).errors().stream().map(FieldError::field).toList())
+        .isEqualTo(List.of("title", "description", "categoryId", "condition", "valueBand", "location"));
+  }
+
+  @Test
+  void createRejectsLongitudeOutOfRange() {
+    ListingRequest request = request("Bike", "Red", CATEGORY.toString(), "GOOD", "UNDER_25",
+        new LocationRequest(10.0, -180.5, "Zurich", null, "CH"));
+
+    assertThatThrownBy(() -> listingService.create(OWNER, TOKEN, request))
+        .isInstanceOf(ValidationException.class)
+        .extracting(e -> ((ValidationException) e).errors())
+        .isEqualTo(List.of(new FieldError("location.longitude", "must be a number from -180 to 180")));
+  }
+
+  @Test
+  void createFlagsMalformedCategoryIdWithoutCallingTheTaxonomy() {
+    ListingRequest request = request("Bike", "Red", "not-a-uuid", "GOOD", "UNDER_25", validLocation());
+
+    assertThatThrownBy(() -> listingService.create(OWNER, TOKEN, request))
+        .isInstanceOf(ValidationException.class)
+        .extracting(e -> ((ValidationException) e).errors())
+        .isEqualTo(List.of(new FieldError("categoryId", "must be the ID of a leaf category")));
+    verifyNoInteractions(taxonomyClient);
+  }
+
+  @Test
+  void createFlagsUnknownOrNonLeafCategory() {
+    when(taxonomyClient.isLeaf(TOKEN, CATEGORY)).thenReturn(false);
+    ListingRequest request = request("Bike", "Red", CATEGORY.toString(), "GOOD", "UNDER_25", validLocation());
+
+    assertThatThrownBy(() -> listingService.create(OWNER, TOKEN, request))
+        .isInstanceOf(ValidationException.class)
+        .extracting(e -> ((ValidationException) e).errors())
+        .isEqualTo(List.of(new FieldError("categoryId", "must be the ID of a leaf category")));
+    verify(listingRepository, never()).save(any());
+  }
+
+  @Test
+  void createFailsWhenTheCategoryCheckIsUnavailable() {
+    when(taxonomyClient.isLeaf(TOKEN, CATEGORY)).thenThrow(new TaxonomyUnavailableException("down"));
+    ListingRequest request = request("Bike", "Red", CATEGORY.toString(), "GOOD", "UNDER_25", validLocation());
+
+    assertThatThrownBy(() -> listingService.create(OWNER, TOKEN, request))
+        .isInstanceOf(TaxonomyUnavailableException.class);
+    verify(listingRepository, never()).save(any());
+  }
+
+  @Test
+  void getGivesTheOwnerTheOwnerViewInAnyStatus() {
+    Listing listing = withdrawn(listing(OWNER));
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing));
+
+    ListingView view = listingService.get(OWNER, LISTING_ID);
+
+    assertThat(view).isInstanceOfSatisfying(ListingResponse.class, owner -> {
+      assertThat(owner.status()).isEqualTo(ListingStatus.WITHDRAWN);
+      assertThat(owner.valueBand()).isEqualTo(ValueBand.OVER_500);
+    });
+  }
+
+  @Test
+  void getGivesOthersThePublicViewOfAnAvailableListing() {
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing(OWNER)));
+
+    ListingView view = listingService.get(OTHER, LISTING_ID);
+
+    assertThat(view).isInstanceOfSatisfying(PublicListingResponse.class, publicView -> {
+      assertThat(publicView.id()).isEqualTo(LISTING_ID);
+      assertThat(publicView.title()).isEqualTo("Bike");
+      assertThat(publicView.city().countryCode()).isEqualTo("CH");
+    });
+  }
+
+  @Test
+  void getHidesNonAvailableAndUnknownListingsFromOthers() {
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(withdrawn(listing(OWNER))));
+    UUID unknown = UUID.randomUUID();
+    when(listingRepository.findById(unknown)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> listingService.get(OTHER, LISTING_ID)).isInstanceOf(NotFoundException.class);
+    assertThatThrownBy(() -> listingService.get(OTHER, unknown)).isInstanceOf(NotFoundException.class);
+  }
+
+  @Test
+  void updateReplacesTheFieldsAndKeepsCreationTime() {
+    Listing listing = listing(OWNER);
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing));
+    when(taxonomyClient.isLeaf(TOKEN, CATEGORY)).thenReturn(true);
+    ListingRequest request = request("Car", "Blue", CATEGORY.toString(), "POOR", "UNDER_25",
+        new LocationRequest(10.0, 20.0, "Bern", "BE", "CH"));
+
+    ListingResponse response = listingService.update(OWNER, TOKEN, LISTING_ID, request);
+
+    ArgumentCaptor<Listing> saved = ArgumentCaptor.forClass(Listing.class);
+    verify(listingRepository).save(saved.capture());
+    assertThat(saved.getValue().title()).isEqualTo("Car");
+    assertThat(saved.getValue().valueBand()).isEqualTo(ValueBand.UNDER_25);
+    assertThat(saved.getValue().location().getX()).isEqualTo(20.0);
+    assertThat(saved.getValue().createdAt()).isEqualTo(CREATED);
+    assertThat(saved.getValue().updatedAt()).isEqualTo(NOW);
+    assertThat(response.title()).isEqualTo("Car");
+    assertThat(response.city().region()).isEqualTo("BE");
+  }
+
+  @Test
+  void updateRejectsInvalidFieldsOfAnEditableListing() {
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing(OWNER)));
+    ListingRequest request = request("", "Red", CATEGORY.toString(), "GOOD", "UNDER_25", validLocation());
+
+    assertThatThrownBy(() -> listingService.update(OWNER, TOKEN, LISTING_ID, request))
+        .isInstanceOf(ValidationException.class);
+    verify(listingRepository, never()).save(any());
+  }
+
+  @Test
+  void updateOnAnotherUsersListingIsForbiddenOnlyWhileAvailable() {
+    ListingRequest request = request("Car", "Blue", CATEGORY.toString(), "POOR", "UNDER_25", validLocation());
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing(OWNER)));
+
+    assertThatThrownBy(() -> listingService.update(OTHER, TOKEN, LISTING_ID, request))
+        .isInstanceOf(ForbiddenException.class);
+
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(withdrawn(listing(OWNER))));
+
+    assertThatThrownBy(() -> listingService.update(OTHER, TOKEN, LISTING_ID, request))
+        .isInstanceOf(NotFoundException.class);
+    verify(listingRepository, never()).save(any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"WITHDRAWN", "TRADED"})
+  void updateOnYourOwnClosedListingConflicts(ListingStatus status) {
+    Listing listing = listing(OWNER);
+    ReflectionTestUtils.setField(listing, "status", status);
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing));
+    ListingRequest request = request("Car", "Blue", CATEGORY.toString(), "POOR", "UNDER_25", validLocation());
+
+    assertThatThrownBy(() -> listingService.update(OWNER, TOKEN, LISTING_ID, request))
+        .isInstanceOf(ConflictException.class);
+    verify(listingRepository, never()).save(any());
+  }
+
+  @Test
+  void updateOnAnUnknownListingIsNotFound() {
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.empty());
+    ListingRequest request = request("Car", "Blue", CATEGORY.toString(), "POOR", "UNDER_25", validLocation());
+
+    assertThatThrownBy(() -> listingService.update(OWNER, TOKEN, LISTING_ID, request))
+        .isInstanceOf(NotFoundException.class);
+  }
+
+  @Test
+  void withdrawMarksTheListingWithdrawn() {
+    Listing listing = listing(OWNER);
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing));
+
+    listingService.withdraw(OWNER, LISTING_ID);
+
+    ArgumentCaptor<Listing> saved = ArgumentCaptor.forClass(Listing.class);
+    verify(listingRepository).save(saved.capture());
+    assertThat(saved.getValue().status()).isEqualTo(ListingStatus.WITHDRAWN);
+    assertThat(saved.getValue().updatedAt()).isEqualTo(NOW);
+    verify(listingRepository, never()).delete(any());
+  }
+
+  @Test
+  void withdrawingWithdrawnListingChangesNothing() {
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(withdrawn(listing(OWNER))));
+
+    listingService.withdraw(OWNER, LISTING_ID);
+
+    verify(listingRepository, never()).save(any());
+  }
+
+  @Test
+  void withdrawingTradedListingConflicts() {
+    Listing listing = listing(OWNER);
+    ReflectionTestUtils.setField(listing, "status", ListingStatus.TRADED);
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing));
+
+    assertThatThrownBy(() -> listingService.withdraw(OWNER, LISTING_ID)).isInstanceOf(ConflictException.class);
+  }
+
+  @Test
+  void withdrawOnAnotherUsersListingFollowsTheVisibilityRules() {
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing(OWNER)));
+
+    assertThatThrownBy(() -> listingService.withdraw(OTHER, LISTING_ID)).isInstanceOf(ForbiddenException.class);
+
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(withdrawn(listing(OWNER))));
+
+    assertThatThrownBy(() -> listingService.withdraw(OTHER, LISTING_ID)).isInstanceOf(NotFoundException.class);
+    verify(listingRepository, never()).save(any());
+  }
+
+  @Test
+  void withdrawOnAnUnknownListingIsNotFound() {
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> listingService.withdraw(OWNER, LISTING_ID)).isInstanceOf(NotFoundException.class);
+  }
+
+  @Test
+  void mineWithNoListingsIsEmpty() {
+    when(listingRepository.firstPage(eq(OWNER), any())).thenReturn(List.of());
+
+    ListingPage page = listingService.mine(OWNER, null, null);
+
+    assertThat(page.items()).isEmpty();
+    assertThat(page.nextCursor()).isNull();
+  }
+
+  @Test
+  void mineDefaultsToTwentyAndGivesCursorWhenThereIsMore() {
+    List<Listing> rows = listings(21);
+    when(listingRepository.firstPage(eq(OWNER), any())).thenReturn(rows);
+
+    ListingPage page = listingService.mine(OWNER, null, null);
+
+    ArgumentCaptor<Pageable> size = ArgumentCaptor.forClass(Pageable.class);
+    verify(listingRepository).firstPage(eq(OWNER), size.capture());
+    assertThat(size.getValue().getPageSize()).isEqualTo(21);
+    assertThat(page.items()).hasSize(20);
+    Listing last = rows.get(19);
+    assertThat(decode(page.nextCursor())).isEqualTo(last.createdAt() + "|" + last.id());
+  }
+
+  @Test
+  void mineContinuesAfterCursorAndEndsWithNullCursor() {
+    Instant at = Instant.parse("2026-01-05T08:00:00.123456Z");
+    UUID after = UUID.randomUUID();
+    String cursor = Base64.getUrlEncoder().withoutPadding()
+        .encodeToString((at + "|" + after).getBytes(StandardCharsets.UTF_8));
+    when(listingRepository.pageAfter(eq(OWNER), eq(at), eq(after), any())).thenReturn(listings(2));
+
+    ListingPage page = listingService.mine(OWNER, cursor, 2);
+
+    assertThat(page.items()).hasSize(2);
+    assertThat(page.nextCursor()).isNull();
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 51, -1})
+  void mineRejectsLimitOutsideOneToFifty(int limit) {
+    assertThatThrownBy(() -> listingService.mine(OWNER, null, limit))
+        .isInstanceOf(ValidationException.class)
+        .extracting(e -> ((ValidationException) e).errors())
+        .isEqualTo(List.of(new FieldError("limit", "must be a whole number from 1 to 50")));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"!!!", "bm90LWEtY3Vyc29y"})
+  void mineRejectsMalformedCursor(String cursor) {
+    assertThatThrownBy(() -> listingService.mine(OWNER, cursor, null))
+        .isInstanceOf(ValidationException.class)
+        .extracting(e -> ((ValidationException) e).errors())
+        .isEqualTo(List.of(new FieldError("cursor", "is not a valid cursor")));
+  }
+
+  @Test
+  void deleteAllByOwnerRemovesTheOwnersListings() {
+    listingService.deleteAllByOwner(OWNER);
+
+    verify(listingRepository).deleteAllByOwner(OWNER);
+  }
+
+  private static List<Listing> listings(int count) {
+    return java.util.stream.IntStream.range(0, count)
+        .mapToObj(i -> new Listing(UUID.randomUUID(), OWNER, details(), CREATED.minusSeconds(i)))
+        .toList();
+  }
+
+  private static String decode(String cursor) {
+    return new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
+  }
+
+  private static ListingRequest request(String title, String description, String categoryId, String condition,
+      String valueBand, LocationRequest location) {
+    return new ListingRequest(title, description, categoryId, condition, valueBand, location);
+  }
+
+  private static LocationRequest validLocation() {
+    return new LocationRequest(47.37, 8.54, "Zurich", null, "CH");
+  }
+
+  private static Listing.Details details() {
+    return new Listing.Details("Bike", "Red", CATEGORY, Condition.GOOD, ValueBand.OVER_500, 47.37, 8.54,
+        "Zurich", null, "CH");
+  }
+
+  private static Listing listing(UUID owner) {
+    return new Listing(LISTING_ID, owner, details(), CREATED);
+  }
+
+  private static Listing withdrawn(Listing listing) {
+    listing.withdraw(CREATED);
+    return listing;
+  }
+}
