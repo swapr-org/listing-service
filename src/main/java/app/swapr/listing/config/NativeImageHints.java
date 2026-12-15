@@ -14,6 +14,7 @@ import app.swapr.listing.model.ValueBand;
 import java.util.UUID;
 import org.geolatte.geom.codec.PostgisWkbDecoder;
 import org.geolatte.geom.codec.PostgisWkbV2Encoder;
+import org.geolatte.geom.codec.PostgisWktDecoder;
 import org.locationtech.jts.geom.Geometry;
 import org.locationtech.jts.geom.Point;
 import org.springframework.aot.hint.BindingReflectionHintsRegistrar;
@@ -41,5 +42,7 @@ class NativeImageHints implements RuntimeHintsRegistrar {
         MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS);
     hints.reflection().registerType(PostgisWkbV2Encoder.class, MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS);
     hints.reflection().registerType(PostgisWkbDecoder.class, MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS);
+    hints.reflection().registerType(PostgisWktDecoder.class, MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS);
+    hints.resources().registerPattern("spatial_ref_sys.txt");
   }
 }
