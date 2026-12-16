@@ -4,6 +4,7 @@ import app.swapr.listing.dto.ListingPage;
 import app.swapr.listing.dto.ListingRequest;
 import app.swapr.listing.dto.ListingResponse;
 import app.swapr.listing.dto.ListingView;
+import app.swapr.listing.dto.NearbyListingPage;
 import app.swapr.listing.exception.ConflictException;
 import app.swapr.listing.exception.ForbiddenException;
 import app.swapr.listing.exception.NotFoundException;
@@ -42,6 +43,15 @@ class ListingController {
       throws ValidationException, TaxonomyUnavailableException {
     ListingResponse created = listingService.create(userId(jwt), jwt.getTokenValue(), request);
     return ResponseEntity.created(URI.create("/v1/listings/" + created.id())).body(created);
+  }
+
+  @GetMapping
+  NearbyListingPage nearby(@AuthenticationPrincipal Jwt jwt, @RequestParam(required = false) String latitude,
+      @RequestParam(required = false) String longitude, @RequestParam(required = false) String radiusKm,
+      @RequestParam(required = false) String categoryId, @RequestParam(required = false) String cursor,
+      @RequestParam(required = false) String limit) throws ValidationException, TaxonomyUnavailableException {
+    return listingService.nearby(userId(jwt), jwt.getTokenValue(), latitude, longitude, radiusKm, categoryId,
+        cursor, limit);
   }
 
   @GetMapping("/me")

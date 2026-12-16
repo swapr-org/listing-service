@@ -6,11 +6,14 @@ import app.swapr.listing.dto.ListingPage;
 import app.swapr.listing.dto.ListingRequest;
 import app.swapr.listing.dto.ListingResponse;
 import app.swapr.listing.dto.LocationRequest;
+import app.swapr.listing.dto.NearbyListingPage;
+import app.swapr.listing.dto.NearbyListingResponse;
 import app.swapr.listing.dto.PublicListingResponse;
 import app.swapr.listing.exception.FieldError;
 import app.swapr.listing.model.Condition;
 import app.swapr.listing.model.ListingStatus;
 import app.swapr.listing.model.ValueBand;
+import app.swapr.listing.repository.NearbyHit;
 import java.util.UUID;
 import org.geolatte.geom.codec.PostgisWkbDecoder;
 import org.geolatte.geom.codec.PostgisWkbV2Encoder;
@@ -35,6 +38,7 @@ class NativeImageHints implements RuntimeHintsRegistrar {
     new BindingReflectionHintsRegistrar().registerReflectionHints(hints.reflection(),
         FieldError.class, ListingRequest.class, LocationRequest.class, ListingResponse.class,
         PublicListingResponse.class, CityResponse.class, ListingPage.class, CategoryNode.class,
+        NearbyListingResponse.class, NearbyListingPage.class, NearbyHit.class,
         Condition.class, ValueBand.class, ListingStatus.class);
     hints.reflection().registerType(Geometry.class, MemberCategory.values());
     hints.reflection().registerType(Point.class, MemberCategory.values());

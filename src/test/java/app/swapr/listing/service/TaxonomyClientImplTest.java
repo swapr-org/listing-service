@@ -93,4 +93,37 @@ class TaxonomyClientImplTest {
     assertThat(taxonomyClient.isLeaf("t", DEEP_LEAF)).isTrue();
     server.verify();
   }
+
+  @Test
+  void leavesUnderRootSubtopicAndLeafForwardTokenAndShareOneFetch() {
+    server.expect(requestTo("http://user-service/v1/taxonomy"))
+        .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer caller-token"))
+        .andRespond(withSuccess(TREE, MediaType.APPLICATION_JSON));
+
+    assertThat(taxonomyClient.leavesUnder("caller-token", ROOT)).containsExactlyInAnyOrder(DEEP_LEAF, SHALLOW_LEAF);
+    assertThat(taxonomyClient.leavesUnder("caller-token", BRANCH)).containsExactly(DEEP_LEAF);
+    assertThat(taxonomyClient.leavesUnder("caller-token", SHALLOW_LEAF)).containsExactly(SHALLOW_LEAF);
+    server.verify();
+  }
+
+  @Test
+  void unknownIdGivesNoLeavesAfterOneRefetch() {
+    server.expect(requestTo("http://user-service/v1/taxonomy"))
+        .andRespond(withSuccess(TREE, MediaType.APPLICATION_JSON));
+    server.expect(requestTo("http://user-service/v1/taxonomy"))
+        .andRespond(withSuccess(TREE, MediaType.APPLICATION_JSON));
+
+    assertThat(taxonomyClient.leavesUnder("t", ROOT)).isNotEmpty();
+    assertThat(taxonomyClient.leavesUnder("t", UUID.randomUUID())).isEmpty();
+    server.verify();
+  }
+
+  @Test
+  void failedFetchForLeavesUnderBecomesUnavailable() {
+    server.expect(requestTo("http://user-service/v1/taxonomy")).andRespond(withServerError());
+
+    assertThatThrownBy(() -> taxonomyClient.leavesUnder("t", ROOT))
+        .isInstanceOf(TaxonomyUnavailableException.class)
+        .hasMessage("Category service is unavailable.");
+  }
 }

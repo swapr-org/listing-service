@@ -2,6 +2,7 @@ package app.swapr.listing.repository;
 
 import app.swapr.listing.model.Listing;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.data.domain.Pageable;
@@ -12,6 +13,15 @@ import org.springframework.data.repository.query.Param;
 
 /** Stores listings. */
 public interface ListingRepository extends JpaRepository<Listing, UUID> {
+
+  String POINT = "CAST(ST_SetSRID(ST_MakePoint(:longitude, :latitude), 4326) AS geography)";
+  String DISTANCE = "ST_Distance(l.location, " + POINT + ")";
+  String NEARBY_SELECT = "select l.id as id, " + DISTANCE + " as distance from listings l ";
+  String NEARBY_FILTER = "where l.status = 'AVAILABLE' and l.owner_id <> :ownerId "
+      + "and ST_DWithin(l.location, " + POINT + ", :radiusMetres) ";
+  String NEARBY_CATEGORIES = "and l.category_id in (:categoryIds) ";
+  String NEARBY_AFTER = "and (" + DISTANCE + " > :distance or (" + DISTANCE + " = :distance and l.id > :id)) ";
+  String NEARBY_ORDER = "order by distance, l.id";
 
   /** Returns an owner's newest listings. */
   @Query("select l from Listing l where l.ownerId = :ownerId order by l.createdAt desc, l.id desc")
@@ -28,4 +38,29 @@ public interface ListingRepository extends JpaRepository<Listing, UUID> {
   @Modifying
   @Query("delete from Listing l where l.ownerId = :ownerId")
   void deleteAllByOwner(@Param("ownerId") UUID ownerId);
+
+  /** Returns the nearest available listings of other owners within the radius, nearest first. */
+  @Query(value = NEARBY_SELECT + NEARBY_FILTER + NEARBY_ORDER, nativeQuery = true)
+  List<NearbyHit> nearby(@Param("ownerId") UUID ownerId, @Param("latitude") double latitude,
+      @Param("longitude") double longitude, @Param("radiusMetres") double radiusMetres, Pageable page);
+
+  /** Returns the nearby listings that come after the given distance and ID. */
+  @Query(value = NEARBY_SELECT + NEARBY_FILTER + NEARBY_AFTER + NEARBY_ORDER, nativeQuery = true)
+  List<NearbyHit> nearbyAfter(@Param("ownerId") UUID ownerId, @Param("latitude") double latitude,
+      @Param("longitude") double longitude, @Param("radiusMetres") double radiusMetres,
+      @Param("distance") double distance, @Param("id") UUID id, Pageable page);
+
+  /** Returns the nearby listings in any of the given categories. */
+  @Query(value = NEARBY_SELECT + NEARBY_FILTER + NEARBY_CATEGORIES + NEARBY_ORDER, nativeQuery = true)
+  List<NearbyHit> nearbyInCategories(@Param("ownerId") UUID ownerId, @Param("latitude") double latitude,
+      @Param("longitude") double longitude, @Param("radiusMetres") double radiusMetres,
+      @Param("categoryIds") Collection<UUID> categoryIds, Pageable page);
+
+  /** Returns the nearby listings in any of the given categories that come after the given distance and ID. */
+  @Query(value = NEARBY_SELECT + NEARBY_FILTER + NEARBY_CATEGORIES + NEARBY_AFTER + NEARBY_ORDER,
+      nativeQuery = true)
+  List<NearbyHit> nearbyInCategoriesAfter(@Param("ownerId") UUID ownerId, @Param("latitude") double latitude,
+      @Param("longitude") double longitude, @Param("radiusMetres") double radiusMetres,
+      @Param("categoryIds") Collection<UUID> categoryIds, @Param("distance") double distance,
+      @Param("id") UUID id, Pageable page);
 }
