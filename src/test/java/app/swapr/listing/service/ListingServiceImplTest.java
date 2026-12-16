@@ -3,6 +3,8 @@ package app.swapr.listing.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -14,6 +16,8 @@ import app.swapr.listing.dto.ListingRequest;
 import app.swapr.listing.dto.ListingResponse;
 import app.swapr.listing.dto.ListingView;
 import app.swapr.listing.dto.LocationRequest;
+import app.swapr.listing.dto.NearbyListingPage;
+import app.swapr.listing.dto.NearbyListingResponse;
 import app.swapr.listing.dto.PublicListingResponse;
 import app.swapr.listing.exception.ConflictException;
 import app.swapr.listing.exception.FieldError;
@@ -26,6 +30,7 @@ import app.swapr.listing.model.Listing;
 import app.swapr.listing.model.ListingStatus;
 import app.swapr.listing.model.ValueBand;
 import app.swapr.listing.repository.ListingRepository;
+import app.swapr.listing.repository.NearbyHit;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -33,6 +38,7 @@ import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -389,6 +395,157 @@ class ListingServiceImplTest {
         .isInstanceOf(ValidationException.class)
         .extracting(e -> ((ValidationException) e).errors())
         .isEqualTo(List.of(new FieldError("cursor", "is not a valid cursor")));
+  }
+
+  @Test
+  void nearbyReturnsHitsInOrderWithRoundedDistanceAndNoPrivateFields() {
+    Listing near = listingWithId(UUID.fromString("00000000-0000-0000-0000-000000000001"));
+    Listing far = listingWithId(UUID.fromString("00000000-0000-0000-0000-000000000002"));
+    when(listingRepository.nearby(eq(OTHER), eq(47.5), eq(8.5), eq(50000.0), any(Pageable.class)))
+        .thenReturn(List.of(hit(near, 200), hit(far, 12600)));
+    when(listingRepository.findAllById(anyList())).thenReturn(List.of(far, near));
+
+    NearbyListingPage page = listingService.nearby(OTHER, TOKEN, "47.5", "8.5", "50", null, null, null);
+
+    assertThat(page.items()).extracting(NearbyListingResponse::id).containsExactly(near.id(), far.id());
+    assertThat(page.items()).extracting(NearbyListingResponse::distanceKm).containsExactly(1, 13);
+    assertThat(page.items().get(0).city().name()).isEqualTo("Zurich");
+    assertThat(NearbyListingResponse.class.getRecordComponents()).extracting(c -> c.getName())
+        .doesNotContain("valueBand", "status", "latitude", "longitude", "location");
+    assertThat(page.nextCursor()).isNull();
+    verifyNoInteractions(taxonomyClient);
+  }
+
+  @Test
+  void nearbyFetchesOneExtraRowAndCursorContinuesFromTheLastKeptRow() {
+    Listing a = listingWithId(UUID.fromString("00000000-0000-0000-0000-000000000001"));
+    Listing b = listingWithId(UUID.fromString("00000000-0000-0000-0000-000000000002"));
+    Listing c = listingWithId(UUID.fromString("00000000-0000-0000-0000-000000000003"));
+    double exact = 1234.5678901234567;
+    when(listingRepository.nearby(any(), eq(1.0), eq(2.0), eq(5000.0), any(Pageable.class)))
+        .thenReturn(List.of(hit(a, 1000), hit(b, exact), hit(c, 4000)));
+    when(listingRepository.findAllById(anyList())).thenReturn(List.of(a, b));
+
+    NearbyListingPage first = listingService.nearby(OTHER, TOKEN, "1", "2", "5", null, null, "2");
+
+    assertThat(first.items()).hasSize(2);
+    ArgumentCaptor<Pageable> window = ArgumentCaptor.forClass(Pageable.class);
+    verify(listingRepository).nearby(any(), eq(1.0), eq(2.0), eq(5000.0), window.capture());
+    assertThat(window.getValue().getPageSize()).isEqualTo(3);
+
+    when(listingRepository.nearbyAfter(eq(OTHER), eq(1.0), eq(2.0), eq(5000.0), eq(exact), eq(b.id()),
+        any(Pageable.class))).thenReturn(List.of(hit(c, 4000)));
+    when(listingRepository.findAllById(anyList())).thenReturn(List.of(c));
+
+    NearbyListingPage second = listingService.nearby(OTHER, TOKEN, "1", "2", "5", null, first.nextCursor(), "2");
+
+    assertThat(second.items()).extracting(NearbyListingResponse::id).containsExactly(c.id());
+    assertThat(second.nextCursor()).isNull();
+  }
+
+  @Test
+  void nearbyWithCategoryPassesItsLeavesAndTheCallerToTheRepository() {
+    UUID leaf = UUID.randomUUID();
+    UUID category = UUID.randomUUID();
+    when(taxonomyClient.leavesUnder(TOKEN, category)).thenReturn(Set.of(leaf));
+    when(listingRepository.nearbyInCategories(eq(OTHER), eq(1.0), eq(2.0), eq(5000.0), eq(Set.of(leaf)),
+        any(Pageable.class))).thenReturn(List.of());
+
+    NearbyListingPage page =
+        listingService.nearby(OTHER, TOKEN, "1", "2", "5", category.toString(), null, null);
+
+    assertThat(page.items()).isEmpty();
+    assertThat(page.nextCursor()).isNull();
+  }
+
+  @Test
+  void nearbyWithCategoryAfterCursorUsesTheCategoryAndCursorQuery() {
+    UUID category = UUID.randomUUID();
+    UUID leaf = UUID.randomUUID();
+    Listing a = listingWithId(UUID.fromString("00000000-0000-0000-0000-000000000001"));
+    Listing b = listingWithId(UUID.fromString("00000000-0000-0000-0000-000000000002"));
+    when(taxonomyClient.leavesUnder(TOKEN, category)).thenReturn(Set.of(leaf));
+    when(listingRepository.nearbyInCategories(any(), anyDouble(), anyDouble(), anyDouble(), any(),
+        any(Pageable.class))).thenReturn(List.of(hit(a, 100), hit(b, 200)));
+    when(listingRepository.findAllById(anyList())).thenReturn(List.of(a));
+    String cursor = listingService.nearby(OTHER, TOKEN, "1", "2", "5", category.toString(), null, "1")
+        .nextCursor();
+    when(listingRepository.nearbyInCategoriesAfter(eq(OTHER), eq(1.0), eq(2.0), eq(5000.0), eq(Set.of(leaf)),
+        eq(100.0), eq(a.id()), any(Pageable.class))).thenReturn(List.of());
+
+    assertThat(listingService.nearby(OTHER, TOKEN, "1", "2", "5", category.toString(), cursor, "1").items())
+        .isEmpty();
+  }
+
+  @Test
+  void nearbyFlagsAnUnknownCategory() {
+    UUID category = UUID.randomUUID();
+    when(taxonomyClient.leavesUnder(TOKEN, category)).thenReturn(Set.of());
+
+    assertThat(errorsOf(() -> listingService.nearby(OTHER, TOKEN, "1", "2", "5", category.toString(), null,
+        null))).extracting(FieldError::field).containsExactly("categoryId");
+    verify(listingRepository, never()).findAllById(any());
+  }
+
+  @Test
+  void nearbyPropagatesAnUnavailableTaxonomy() {
+    UUID category = UUID.randomUUID();
+    when(taxonomyClient.leavesUnder(TOKEN, category)).thenThrow(new TaxonomyUnavailableException("down"));
+
+    assertThatThrownBy(() -> listingService.nearby(OTHER, TOKEN, "1", "2", "5", category.toString(), null, null))
+        .isInstanceOf(TaxonomyUnavailableException.class);
+  }
+
+  @Test
+  void nearbyReportsEveryBadFieldAtOnceWithoutCallingTheTaxonomy() {
+    List<FieldError> errors = errorsOf(() -> listingService.nearby(OTHER, TOKEN, null, "200", "0", "nope", "!!!",
+        "51"));
+
+    assertThat(errors).containsExactlyInAnyOrder(
+        new FieldError("latitude", "is required"),
+        new FieldError("longitude", "must be a number from -180 to 180"),
+        new FieldError("radiusKm", "must be a whole number from 1 to 100"),
+        new FieldError("limit", "must be a whole number from 1 to 50"),
+        new FieldError("cursor", "is not a valid cursor"),
+        new FieldError("categoryId", "must be the ID of an existing category"));
+    verifyNoInteractions(taxonomyClient);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"abc", "101", "1.5", "-3"})
+  void nearbyRejectsRadiusThatIsNotWholeNumberFromOneToOneHundred(String radius) {
+    assertThat(errorsOf(() -> listingService.nearby(OTHER, TOKEN, "1", "2", radius, null, null, null)))
+        .containsExactly(new FieldError("radiusKm", "must be a whole number from 1 to 100"));
+  }
+
+  @Test
+  void nearbyRequiresRadiusAndFlagsNonNumericLatitude() {
+    assertThat(errorsOf(() -> listingService.nearby(OTHER, TOKEN, "north", "2", null, null, null, null)))
+        .containsExactlyInAnyOrder(new FieldError("latitude", "must be a number from -90 to 90"),
+            new FieldError("radiusKm", "is required"));
+  }
+
+  private List<FieldError> errorsOf(org.junit.jupiter.api.function.Executable call) {
+    ValidationException thrown = org.junit.jupiter.api.Assertions.assertThrows(ValidationException.class, call);
+    return thrown.errors();
+  }
+
+  private static Listing listingWithId(UUID id) {
+    return new Listing(id, OWNER, details(), CREATED);
+  }
+
+  private static NearbyHit hit(Listing listing, double distance) {
+    return new NearbyHit() {
+      @Override
+      public UUID getId() {
+        return listing.id();
+      }
+
+      @Override
+      public double getDistance() {
+        return distance;
+      }
+    };
   }
 
   @Test

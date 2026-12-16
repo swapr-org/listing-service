@@ -5,6 +5,8 @@ import app.swapr.listing.dto.ListingRequest;
 import app.swapr.listing.dto.ListingResponse;
 import app.swapr.listing.dto.ListingView;
 import app.swapr.listing.dto.LocationRequest;
+import app.swapr.listing.dto.NearbyListingPage;
+import app.swapr.listing.dto.NearbyListingResponse;
 import app.swapr.listing.dto.PublicListingResponse;
 import app.swapr.listing.exception.ConflictException;
 import app.swapr.listing.exception.FieldError;
@@ -17,6 +19,7 @@ import app.swapr.listing.model.Listing;
 import app.swapr.listing.model.ListingStatus;
 import app.swapr.listing.model.ValueBand;
 import app.swapr.listing.repository.ListingRepository;
+import app.swapr.listing.repository.NearbyHit;
 import app.swapr.listing.util.TrimmedText;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -26,9 +29,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -44,6 +51,8 @@ class ListingServiceImpl implements ListingService {
   private static final int COUNTRY_CODE_LENGTH = 2;
   private static final double MAX_LATITUDE = 90;
   private static final double MAX_LONGITUDE = 180;
+  private static final int MAX_RADIUS_KM = 100;
+  private static final double METRES_PER_KM = 1000.0;
   private static final int DEFAULT_LIMIT = 20;
   private static final int MAX_LIMIT = 50;
   private static final String CURSOR_SEPARATOR = "|";
@@ -113,7 +122,7 @@ class ListingServiceImpl implements ListingService {
     int size = limit == null ? DEFAULT_LIMIT : limit;
     List<FieldError> errors = new ArrayList<>();
     if (size < 1 || size > MAX_LIMIT) {
-      errors.add(new FieldError("limit", "must be a whole number from 1 to " + MAX_LIMIT));
+      errors.add(limitError());
     }
     Optional<Position> after = cursor == null ? Optional.empty() : Position.decode(cursor);
     if (cursor != null && after.isEmpty()) {
@@ -129,6 +138,114 @@ class ListingServiceImpl implements ListingService {
     List<Listing> items = rows.size() > size ? rows.subList(0, size) : rows;
     String nextCursor = rows.size() > size ? Position.of(items.get(size - 1)).encode() : null;
     return new ListingPage(items.stream().map(ListingResponse::from).toList(), nextCursor);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public NearbyListingPage nearby(UUID callerId, String bearerToken, String latitude, String longitude,
+      String radiusKm, String categoryId, String cursor, String limit)
+      throws ValidationException, TaxonomyUnavailableException {
+    List<FieldError> errors = new ArrayList<>();
+    final Double lat = browseCoordinate(latitude, "latitude", MAX_LATITUDE, errors);
+    final Double lon = browseCoordinate(longitude, "longitude", MAX_LONGITUDE, errors);
+    Integer radius = wholeNumber(radiusKm, MAX_RADIUS_KM);
+    if (radius == null) {
+      errors.add(radiusKm == null ? new FieldError("radiusKm", "is required")
+          : new FieldError("radiusKm", "must be a whole number from 1 to " + MAX_RADIUS_KM));
+    }
+    Integer size = limit == null ? Integer.valueOf(DEFAULT_LIMIT) : wholeNumber(limit, MAX_LIMIT);
+    if (size == null) {
+      errors.add(limitError());
+    }
+    Optional<DistancePosition> after = cursor == null ? Optional.empty() : DistancePosition.decode(cursor);
+    if (cursor != null && after.isEmpty()) {
+      errors.add(new FieldError("cursor", "is not a valid cursor"));
+    }
+    UUID category = null;
+    if (categoryId != null) {
+      try {
+        category = UUID.fromString(categoryId);
+      } catch (IllegalArgumentException e) {
+        errors.add(unknownCategory());
+      }
+    }
+    if (!errors.isEmpty()) {
+      throw new ValidationException(errors);
+    }
+    Set<UUID> leaves = null;
+    if (category != null) {
+      leaves = taxonomyClient.leavesUnder(bearerToken, category);
+      if (leaves.isEmpty()) {
+        throw new ValidationException(List.of(unknownCategory()));
+      }
+    }
+    return nearbyPage(callerId, lat, lon, radius * METRES_PER_KM, leaves, after, size);
+  }
+
+  private NearbyListingPage nearbyPage(UUID callerId, double latitude, double longitude, double radiusMetres,
+      Set<UUID> leaves, Optional<DistancePosition> after, int size) {
+    PageRequest window = PageRequest.ofSize(size + 1);
+    List<NearbyHit> hits;
+    if (leaves == null) {
+      hits = after
+          .map(p -> listingRepository.nearbyAfter(callerId, latitude, longitude, radiusMetres, p.distance(),
+              p.id(), window))
+          .orElseGet(() -> listingRepository.nearby(callerId, latitude, longitude, radiusMetres, window));
+    } else {
+      hits = after
+          .map(p -> listingRepository.nearbyInCategoriesAfter(callerId, latitude, longitude, radiusMetres,
+              leaves, p.distance(), p.id(), window))
+          .orElseGet(() -> listingRepository.nearbyInCategories(callerId, latitude, longitude, radiusMetres,
+              leaves, window));
+    }
+    List<NearbyHit> kept = hits.size() > size ? hits.subList(0, size) : hits;
+    Map<UUID, Listing> byId = listingRepository.findAllById(kept.stream().map(NearbyHit::getId).toList())
+        .stream().collect(Collectors.toMap(Listing::id, Function.identity()));
+    List<NearbyListingResponse> items = kept.stream()
+        .map(hit -> NearbyListingResponse.from(byId.get(hit.getId()), hit.getDistance())).toList();
+    String nextCursor = null;
+    if (hits.size() > size) {
+      NearbyHit last = kept.get(size - 1);
+      nextCursor = new DistancePosition(last.getDistance(), last.getId()).encode();
+    }
+    return new NearbyListingPage(items, nextCursor);
+  }
+
+  private static FieldError limitError() {
+    return new FieldError("limit", "must be a whole number from 1 to " + MAX_LIMIT);
+  }
+
+  private static FieldError unknownCategory() {
+    return new FieldError("categoryId", "must be the ID of an existing category");
+  }
+
+  private static Double browseCoordinate(String raw, String field, double limit, List<FieldError> errors) {
+    if (raw == null) {
+      errors.add(new FieldError(field, "is required"));
+      return null;
+    }
+    try {
+      double value = Double.parseDouble(raw);
+      if (!Double.isNaN(value) && Math.abs(value) <= limit) {
+        return value;
+      }
+    } catch (NumberFormatException e) {
+      // reported below
+    }
+    errors.add(new FieldError(field, "must be a number from -" + (int) limit + " to " + (int) limit));
+    return null;
+  }
+
+  private static Integer wholeNumber(String raw, int max) {
+    if (raw == null) {
+      return null;
+    }
+    try {
+      int value = Integer.parseInt(raw);
+      return value >= 1 && value <= max ? value : null;
+    } catch (NumberFormatException e) {
+      return null;
+    }
   }
 
   @Override
@@ -285,6 +402,28 @@ class ListingServiceImpl implements ListingService {
         int split = text.indexOf(CURSOR_SEPARATOR);
         return Optional.of(new Position(Instant.parse(text.substring(0, split)),
             UUID.fromString(text.substring(split + 1))));
+      } catch (RuntimeException e) {
+        return Optional.empty();
+      }
+    }
+  }
+
+  private record DistancePosition(double distance, UUID id) {
+
+    String encode() {
+      return Base64.getUrlEncoder().withoutPadding()
+          .encodeToString((Double.toString(distance) + CURSOR_SEPARATOR + id).getBytes(StandardCharsets.UTF_8));
+    }
+
+    static Optional<DistancePosition> decode(String cursor) {
+      try {
+        String text = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
+        int split = text.indexOf(CURSOR_SEPARATOR);
+        double distance = Double.parseDouble(text.substring(0, split));
+        if (Double.isNaN(distance) || Double.isInfinite(distance)) {
+          return Optional.empty();
+        }
+        return Optional.of(new DistancePosition(distance, UUID.fromString(text.substring(split + 1))));
       } catch (RuntimeException e) {
         return Optional.empty();
       }
