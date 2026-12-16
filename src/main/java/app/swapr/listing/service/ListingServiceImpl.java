@@ -220,20 +220,18 @@ class ListingServiceImpl implements ListingService {
   }
 
   private static Double browseCoordinate(String raw, String field, double limit, List<FieldError> errors) {
+    return validCoordinate(parsedCoordinate(raw), field, limit, errors);
+  }
+
+  private static Double parsedCoordinate(String raw) {
     if (raw == null) {
-      errors.add(new FieldError(field, "is required"));
       return null;
     }
     try {
-      double value = Double.parseDouble(raw);
-      if (!Double.isNaN(value) && Math.abs(value) <= limit) {
-        return value;
-      }
+      return Double.parseDouble(raw);
     } catch (NumberFormatException e) {
-      // reported below
+      return Double.NaN;
     }
-    errors.add(new FieldError(field, "must be a number from -" + (int) limit + " to " + (int) limit));
-    return null;
   }
 
   private static Integer wholeNumber(String raw, int max) {
