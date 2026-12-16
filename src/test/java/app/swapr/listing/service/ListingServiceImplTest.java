@@ -417,6 +417,19 @@ class ListingServiceImplTest {
   }
 
   @Test
+  void nearbySkipsHitsWhoseListingIsGoneByTheSecondRead() {
+    Listing kept = listingWithId(UUID.fromString("00000000-0000-0000-0000-000000000001"));
+    Listing gone = listingWithId(UUID.fromString("00000000-0000-0000-0000-000000000002"));
+    when(listingRepository.nearby(any(), eq(1.0), eq(2.0), eq(5000.0), any(Pageable.class)))
+        .thenReturn(List.of(hit(gone, 500), hit(kept, 1500)));
+    when(listingRepository.findAllById(anyList())).thenReturn(List.of(kept));
+
+    NearbyListingPage page = listingService.nearby(OTHER, TOKEN, "1", "2", "5", null, null, null);
+
+    assertThat(page.items()).extracting(NearbyListingResponse::id).containsExactly(kept.id());
+  }
+
+  @Test
   void nearbyFetchesOneExtraRowAndCursorContinuesFromTheLastKeptRow() {
     Listing a = listingWithId(UUID.fromString("00000000-0000-0000-0000-000000000001"));
     Listing b = listingWithId(UUID.fromString("00000000-0000-0000-0000-000000000002"));

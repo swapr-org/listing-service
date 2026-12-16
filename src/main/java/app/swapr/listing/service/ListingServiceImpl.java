@@ -38,6 +38,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -141,7 +142,7 @@ class ListingServiceImpl implements ListingService {
   }
 
   @Override
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public NearbyListingPage nearby(UUID callerId, String bearerToken, String latitude, String longitude,
       String radiusKm, String categoryId, String cursor, String limit)
       throws ValidationException, TaxonomyUnavailableException {
@@ -202,6 +203,7 @@ class ListingServiceImpl implements ListingService {
     Map<UUID, Listing> byId = listingRepository.findAllById(kept.stream().map(NearbyHit::getId).toList())
         .stream().collect(Collectors.toMap(Listing::id, Function.identity()));
     List<NearbyListingResponse> items = kept.stream()
+        .filter(hit -> byId.containsKey(hit.getId()))
         .map(hit -> NearbyListingResponse.from(byId.get(hit.getId()), hit.getDistance())).toList();
     String nextCursor = null;
     if (hits.size() > size) {
