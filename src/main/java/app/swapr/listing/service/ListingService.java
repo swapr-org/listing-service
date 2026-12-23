@@ -5,6 +5,7 @@ import app.swapr.listing.dto.ListingRequest;
 import app.swapr.listing.dto.ListingResponse;
 import app.swapr.listing.dto.ListingView;
 import app.swapr.listing.dto.NearbyListingPage;
+import app.swapr.listing.dto.TradeRequest;
 import app.swapr.listing.exception.ConflictException;
 import app.swapr.listing.exception.ForbiddenException;
 import app.swapr.listing.exception.NotFoundException;
@@ -29,6 +30,9 @@ public interface ListingService {
 
   /** Withdraws the caller's listing; withdrawing a withdrawn listing changes nothing. */
   void withdraw(UUID callerId, UUID id) throws NotFoundException, ForbiddenException, ConflictException;
+
+  /** Marks every requested item traded under the trade ID, or none; repeating a trade changes nothing. */
+  void trade(TradeRequest request) throws ValidationException, ConflictException;
 
   /** Returns a page of the caller's listings in every status, newest first. */
   ListingPage mine(UUID callerId, String cursor, Integer limit) throws ValidationException;

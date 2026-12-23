@@ -8,6 +8,7 @@ import app.swapr.listing.dto.LocationRequest;
 import app.swapr.listing.dto.NearbyListingPage;
 import app.swapr.listing.dto.NearbyListingResponse;
 import app.swapr.listing.dto.PublicListingResponse;
+import app.swapr.listing.dto.TradeRequest;
 import app.swapr.listing.exception.ConflictException;
 import app.swapr.listing.exception.FieldError;
 import app.swapr.listing.exception.ForbiddenException;
@@ -30,6 +31,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -118,6 +120,28 @@ class ListingServiceImpl implements ListingService {
   }
 
   @Override
+  public void trade(TradeRequest request) throws ValidationException, ConflictException {
+    validTrade(request);
+    List<UUID> requested = request.itemIds().stream().distinct().toList();
+    List<Listing> items = listingRepository.lockAllByIds(requested);
+    if (items.size() == requested.size()
+        && items.stream().allMatch(item -> request.tradeId().equals(item.tradeId()))) {
+      return;
+    }
+    Set<UUID> available = items.stream()
+        .filter(item -> item.status() == ListingStatus.AVAILABLE)
+        .map(Listing::id)
+        .collect(Collectors.toSet());
+    List<UUID> unavailable = requested.stream().filter(id -> !available.contains(id)).toList();
+    if (!unavailable.isEmpty()) {
+      throw new ConflictException("Only available items can be traded.", unavailable);
+    }
+    Instant now = Now.of(clock);
+    items.forEach(item -> item.trade(request.tradeId(), now));
+    listingRepository.saveAll(items);
+  }
+
+  @Override
   @Transactional(readOnly = true)
   public ListingPage mine(UUID callerId, String cursor, Integer limit) throws ValidationException {
     int size = limit == null ? DEFAULT_LIMIT : limit;
@@ -183,6 +207,24 @@ class ListingServiceImpl implements ListingService {
       }
     }
     return nearbyPage(callerId, lat, lon, radius * METRES_PER_KM, leaves, after, size);
+  }
+
+  private static void validTrade(TradeRequest request) throws ValidationException {
+    List<FieldError> errors = new ArrayList<>();
+    if (request.tradeId() == null) {
+      errors.add(new FieldError("tradeId", "is required"));
+    }
+    List<UUID> itemIds = request.itemIds();
+    if (itemIds == null) {
+      errors.add(new FieldError("itemIds", "is required"));
+    } else if (itemIds.isEmpty()) {
+      errors.add(new FieldError("itemIds", "must not be empty"));
+    } else if (itemIds.stream().anyMatch(Objects::isNull)) {
+      errors.add(new FieldError("itemIds", "must not contain null"));
+    }
+    if (!errors.isEmpty()) {
+      throw new ValidationException(errors);
+    }
   }
 
   private NearbyListingPage nearbyPage(UUID callerId, double latitude, double longitude, double radiusMetres,
