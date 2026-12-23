@@ -290,6 +290,18 @@ class PhotoServiceImplTest {
     assertThat(listing.photoIds()).isEmpty();
   }
 
+  @Test
+  void rejectsRemovedPhotoWhoseFileIsNotDeletedYet() {
+    Listing listing = listing(OWNER);
+    stored(listing);
+    UUID photo = uploaded(PNG, "image/png", 100);
+    replace(photo);
+    replace();
+
+    assertPhotoIdsError(List.of(photo.toString()), "holds a photo with no uploaded file for this listing");
+    assertThat(listing.photoIds()).isEmpty();
+  }
+
   @ParameterizedTest
   @MethodSource("badFiles")
   void rejectsFileThatFailsTheContentCheck(byte[] start, String contentType, long sizeBytes) {

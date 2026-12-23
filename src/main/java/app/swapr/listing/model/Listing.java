@@ -13,7 +13,9 @@ import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.hibernate.annotations.BatchSize;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -84,6 +86,11 @@ public class Listing {
   @BatchSize(size = PHOTO_BATCH_SIZE)
   private List<UUID> photoIds = new ArrayList<>();
 
+  @ElementCollection
+  @CollectionTable(name = "listing_removed_photos", joinColumns = @JoinColumn(name = "listing_id"))
+  @Column(name = "photo_id")
+  private Set<UUID> removedPhotoIds = new HashSet<>();
+
   Listing() {
   }
 
@@ -113,8 +120,9 @@ public class Listing {
     this.updatedAt = now;
   }
 
-  /** Replaces the ordered photos, cover first, updated at {@code now}. */
+  /** Replaces the ordered photos, cover first, and records the ones left out as removed. */
   public void replacePhotos(List<UUID> ids, Instant now) {
+    photoIds.stream().filter(photoId -> !ids.contains(photoId)).forEach(removedPhotoIds::add);
     photoIds.clear();
     photoIds.addAll(ids);
     this.updatedAt = now;
@@ -196,6 +204,11 @@ public class Listing {
   /** Returns the photo IDs in order, cover first. */
   public List<UUID> photoIds() {
     return List.copyOf(photoIds);
+  }
+
+  /** Returns whether the photo was once removed from this listing. */
+  public boolean hasRemovedPhoto(UUID photoId) {
+    return removedPhotoIds.contains(photoId);
   }
 
   /** Returns when the listing was created. */

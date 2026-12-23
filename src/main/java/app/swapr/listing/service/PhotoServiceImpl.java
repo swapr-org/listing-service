@@ -67,7 +67,7 @@ class PhotoServiceImpl implements PhotoService {
     List<UUID> current = listing.photoIds();
     for (UUID photoId : wanted) {
       if (!current.contains(photoId)) {
-        checkUploaded(listingId, photoId);
+        checkAttachable(listing, photoId);
       }
     }
     if (!wanted.equals(current)) {
@@ -103,15 +103,22 @@ class PhotoServiceImpl implements PhotoService {
     return ids;
   }
 
-  private void checkUploaded(UUID listingId, UUID photoId)
+  private void checkAttachable(Listing listing, UUID photoId)
       throws ValidationException, PhotoStorageUnavailableException {
-    PhotoStorage.StoredFile file = photoStorage.read(listingId, photoId, ImageType.SIGNATURE_LENGTH)
-        .orElseThrow(() -> invalidPhotoIds("holds a photo with no uploaded file for this listing"));
+    if (listing.hasRemovedPhoto(photoId)) {
+      throw noUploadedFile();
+    }
+    PhotoStorage.StoredFile file = photoStorage.read(listing.id(), photoId, ImageType.SIGNATURE_LENGTH)
+        .orElseThrow(PhotoServiceImpl::noUploadedFile);
     boolean image = ImageType.of(file.contentType()).filter(type -> type.matches(file.start())).isPresent();
     if (!image || file.sizeBytes() > MAX_SIZE_BYTES) {
       throw invalidPhotoIds("holds a file that is not a JPEG, PNG or WebP image of at most " + MAX_SIZE_BYTES
           + " bytes matching its content type");
     }
+  }
+
+  private static ValidationException noUploadedFile() {
+    return invalidPhotoIds("holds a photo with no uploaded file for this listing");
   }
 
   private static ValidationException invalidPhotoIds(String message) {
