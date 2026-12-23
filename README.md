@@ -22,7 +22,7 @@ Run the linter and unit tests with:
 ./mvnw verify
 ```
 
-The unit tests need no Docker, database or network. They start the application context without a database and replace the S3 client with a test double.
+The unit tests need no Docker, database or network. They start the application context without a database and replace the S3 client with a test double. Presigned URLs are signed locally with test credentials.
 
 ## Environment variables
 
@@ -49,6 +49,9 @@ YAML holds defaults only and reads every per-environment value from an environme
 - `/actuator/health/liveness` ignores the database and the bucket. Render's health check uses it, so a slow Neon wake-up or a brief S3 problem does not fail deploys or restart the instance.
 - `/v3/api-docs` serves the OpenAPI document without auth.
 - `/v1/**` needs a Supabase JWT: issuer `<SUPABASE_URL>/auth/v1`, audience `authenticated`, signed by a key from the project's JWKS. The `sub` claim is the user's UUID and the principal name.
+- `POST /v1/listings/{id}/photos/uploads` with `{contentType, sizeBytes}` returns `{photoId, uploadUrl, headers, expiresAt}`. The client PUTs the file to `uploadUrl` with those headers within 10 minutes. The type is `image/jpeg`, `image/png` or `image/webp` and the size at most 5 MB (5 × 1024 × 1024 bytes).
+- `PUT /v1/listings/{id}/photos` with `{photoIds}` sets the listing's whole ordered list of at most 8 photos, cover first, and returns the owner's listing. Photo URLs in responses are presigned and valid for 1 hour.
+- The IAM user needs `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on the bucket's objects (`arn:aws:s3:::<bucket>/*`), besides `s3:ListBucket` on the bucket, which also serves the QA-only delete of a user's listings.
 - `/internal/**` needs the `X-Internal-Token` header. A missing or wrong token gets 401. A request with the right token that also carries an `Authorization` header gets 403, so user JWTs never reach internal endpoints.
 - Every other path is denied. Authentication and access errors are RFC 9457 Problem Details.
 

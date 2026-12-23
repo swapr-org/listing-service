@@ -1,14 +1,23 @@
 package app.swapr.listing.model;
 
+import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
+import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import org.hibernate.annotations.BatchSize;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 import org.locationtech.jts.geom.Coordinate;
@@ -22,6 +31,7 @@ import org.locationtech.jts.geom.PrecisionModel;
 public class Listing {
 
   private static final int WGS84 = 4326;
+  private static final int PHOTO_BATCH_SIZE = 50;
   private static final GeometryFactory GEOMETRY = new GeometryFactory(new PrecisionModel(), WGS84);
 
   @Id
@@ -72,6 +82,18 @@ public class Listing {
   @Column(name = "updated_at")
   private Instant updatedAt;
 
+  @ElementCollection
+  @CollectionTable(name = "listing_photos", joinColumns = @JoinColumn(name = "listing_id"))
+  @OrderColumn(name = "position")
+  @Column(name = "photo_id")
+  @BatchSize(size = PHOTO_BATCH_SIZE)
+  private List<UUID> photoIds = new ArrayList<>();
+
+  @ElementCollection
+  @CollectionTable(name = "listing_removed_photos", joinColumns = @JoinColumn(name = "listing_id"))
+  @Column(name = "photo_id")
+  private Set<UUID> removedPhotoIds = new HashSet<>();
+
   Listing() {
   }
 
@@ -98,6 +120,14 @@ public class Listing {
   /** Marks the listing withdrawn, updated at {@code now}. */
   public void withdraw(Instant now) {
     this.status = ListingStatus.WITHDRAWN;
+    this.updatedAt = now;
+  }
+
+  /** Replaces the ordered photos, cover first, and records the ones left out as removed. */
+  public void replacePhotos(List<UUID> ids, Instant now) {
+    photoIds.stream().filter(photoId -> !ids.contains(photoId)).forEach(removedPhotoIds::add);
+    photoIds.clear();
+    photoIds.addAll(ids);
     this.updatedAt = now;
   }
 
@@ -184,6 +214,16 @@ public class Listing {
   /** Returns the ISO country code. */
   public String countryCode() {
     return countryCode;
+  }
+
+  /** Returns the photo IDs in order, cover first. */
+  public List<UUID> photoIds() {
+    return List.copyOf(photoIds);
+  }
+
+  /** Returns whether the photo was once removed from this listing. */
+  public boolean hasRemovedPhoto(UUID photoId) {
+    return removedPhotoIds.contains(photoId);
   }
 
   /** Returns when the listing was created. */

@@ -42,8 +42,8 @@ class GlobalExceptionHandler {
     return problem(HttpStatus.CONFLICT, "The listing changed while this request ran. Load it and retry.", request);
   }
 
-  @ExceptionHandler(TaxonomyUnavailableException.class)
-  ProblemDetail unavailable(TaxonomyUnavailableException exception, HttpServletRequest request) {
+  @ExceptionHandler({TaxonomyUnavailableException.class, PhotoStorageUnavailableException.class})
+  ProblemDetail unavailable(RuntimeException exception, HttpServletRequest request) {
     return problem(HttpStatus.SERVICE_UNAVAILABLE, exception.getMessage(), request);
   }
 

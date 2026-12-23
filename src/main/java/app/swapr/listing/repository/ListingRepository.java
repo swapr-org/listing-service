@@ -36,6 +36,10 @@ public interface ListingRepository extends JpaRepository<Listing, UUID> {
   List<Listing> pageAfter(@Param("ownerId") UUID ownerId, @Param("createdAt") Instant createdAt,
       @Param("id") UUID id, Pageable page);
 
+  /** Returns the IDs of every listing an owner has. */
+  @Query("select l.id from Listing l where l.ownerId = :ownerId")
+  List<UUID> idsByOwner(@Param("ownerId") UUID ownerId);
+
   /** Returns the listings with the given IDs in ID order, locked for update until the transaction ends. */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select l from Listing l where l.id in :ids order by l.id")

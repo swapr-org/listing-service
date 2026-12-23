@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -18,6 +19,7 @@ import app.swapr.listing.dto.ListingView;
 import app.swapr.listing.dto.LocationRequest;
 import app.swapr.listing.dto.NearbyListingPage;
 import app.swapr.listing.dto.NearbyListingResponse;
+import app.swapr.listing.dto.PhotoResponse;
 import app.swapr.listing.dto.PublicListingResponse;
 import app.swapr.listing.dto.TradeRequest;
 import app.swapr.listing.exception.ConflictException;
@@ -42,6 +44,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -52,6 +55,18 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Pageable;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionSynchronizationUtils;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.core.exception.SdkClientException;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
+import software.amazon.awssdk.services.s3.model.S3Object;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 @ExtendWith(MockitoExtension.class)
 class ListingServiceImplTest {
@@ -71,12 +86,29 @@ class ListingServiceImplTest {
   @Mock
   private TaxonomyClient taxonomyClient;
 
+  @Mock
+  private S3Client s3;
+
+  private S3Presigner presigner;
+
   private ListingService listingService;
 
   @BeforeEach
   void setUp() {
     Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-    listingService = new ListingServiceImpl(listingRepository, taxonomyClient, clock);
+    presigner = S3Presigner.builder()
+        .region(Region.EU_WEST_2)
+        .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("key", "secret")))
+        .build();
+    listingService = new ListingServiceImpl(listingRepository, taxonomyClient,
+        new S3PhotoStorage(s3, presigner, "swapr-test-photos"), clock);
+    TransactionSynchronizationManager.initSynchronization();
+  }
+
+  @AfterEach
+  void tearDown() {
+    TransactionSynchronizationManager.clearSynchronization();
+    presigner.close();
   }
 
   @Test
@@ -227,6 +259,8 @@ class ListingServiceImplTest {
   @Test
   void updateReplacesTheFieldsAndKeepsCreationTime() {
     Listing listing = listing(OWNER);
+    UUID photo = UUID.randomUUID();
+    listing.replacePhotos(List.of(photo), CREATED);
     when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing));
     when(taxonomyClient.isLeaf(TOKEN, CATEGORY)).thenReturn(true);
     ListingRequest request = request("Car", "Blue", CATEGORY.toString(), "POOR", "UNDER_25",
@@ -243,6 +277,7 @@ class ListingServiceImplTest {
     assertThat(saved.getValue().updatedAt()).isEqualTo(NOW);
     assertThat(response.title()).isEqualTo("Car");
     assertThat(response.city().region()).isEqualTo("BE");
+    assertThat(response.photos()).extracting(PhotoResponse::id).containsExactly(photo);
   }
 
   @Test
@@ -639,10 +674,78 @@ class ListingServiceImplTest {
   }
 
   @Test
-  void deleteAllByOwnerRemovesTheOwnersListings() {
+  void ownerAndOthersSeeThePhotosInOrder() {
+    Listing listing = listing(OWNER);
+    UUID first = UUID.randomUUID();
+    UUID second = UUID.randomUUID();
+    listing.replacePhotos(List.of(first, second), CREATED);
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing));
+
+    ListingResponse owner = (ListingResponse) listingService.get(OWNER, LISTING_ID);
+    PublicListingResponse other = (PublicListingResponse) listingService.get(OTHER, LISTING_ID);
+
+    assertThat(owner.photos()).extracting(PhotoResponse::id).containsExactly(first, second);
+    assertThat(other.photos()).extracting(PhotoResponse::id).containsExactly(first, second);
+    assertThat(other.photos().get(1).url()).contains("/listings/" + LISTING_ID + "/" + second + "?")
+        .contains("X-Amz-Signature=");
+  }
+
+  @Test
+  void nearbyShowsTheFirstPhotoAsCoverOrNoCover() {
+    Listing with = listingWithId(UUID.fromString("00000000-0000-0000-0000-000000000001"));
+    Listing without = listingWithId(UUID.fromString("00000000-0000-0000-0000-000000000002"));
+    UUID cover = UUID.randomUUID();
+    with.replacePhotos(List.of(cover, UUID.randomUUID()), CREATED);
+    when(listingRepository.nearby(any(), eq(1.0), eq(2.0), eq(5000.0), any(Pageable.class)))
+        .thenReturn(List.of(hit(with, 500), hit(without, 1500)));
+    when(listingRepository.findAllById(anyList())).thenReturn(List.of(with, without));
+
+    NearbyListingPage page = listingService.nearby(OTHER, TOKEN, "1", "2", "5", null, null, null);
+
+    assertThat(page.items().get(0).coverPhoto().id()).isEqualTo(cover);
+    assertThat(page.items().get(0).coverPhoto().url()).contains("/listings/" + with.id() + "/" + cover + "?");
+    assertThat(page.items().get(1).coverPhoto()).isNull();
+  }
+
+  @Test
+  void deleteAllByOwnerRemovesTheListingsThenEveryFileUnderTheirPrefixesAfterTheCommit() {
+    UUID other = UUID.randomUUID();
+    when(listingRepository.idsByOwner(OWNER)).thenReturn(List.of(LISTING_ID, other));
+    final String prefix = "listings/" + LISTING_ID + "/";
+
     listingService.deleteAllByOwner(OWNER);
 
     verify(listingRepository).deleteAllByOwner(OWNER);
+    verifyNoInteractions(s3);
+    when(s3.listObjectsV2(any(ListObjectsV2Request.class))).thenAnswer(call -> {
+      ListObjectsV2Request request = call.getArgument(0);
+      if (!request.prefix().equals(prefix)) {
+        throw SdkClientException.create("unreachable");
+      }
+      return request.continuationToken() == null
+          ? page(prefix + "a", "more")
+          : page(prefix + "b", null);
+    });
+    when(s3.deleteObject(any(DeleteObjectRequest.class))).thenThrow(SdkClientException.create("unreachable"));
+
+    TransactionSynchronizationUtils.triggerAfterCommit();
+
+    ArgumentCaptor<DeleteObjectRequest> deleted = ArgumentCaptor.forClass(DeleteObjectRequest.class);
+    verify(s3, times(2)).deleteObject(deleted.capture());
+    assertThat(deleted.getAllValues()).extracting(DeleteObjectRequest::key)
+        .containsExactly(prefix + "a", prefix + "b");
+    ArgumentCaptor<ListObjectsV2Request> listed = ArgumentCaptor.forClass(ListObjectsV2Request.class);
+    verify(s3, times(3)).listObjectsV2(listed.capture());
+    assertThat(listed.getAllValues()).extracting(ListObjectsV2Request::prefix)
+        .contains("listings/" + other + "/");
+  }
+
+  private static ListObjectsV2Response page(String key, String nextToken) {
+    return ListObjectsV2Response.builder()
+        .contents(S3Object.builder().key(key).build())
+        .isTruncated(nextToken != null)
+        .nextContinuationToken(nextToken)
+        .build();
   }
 
   private static List<Listing> listings(int count) {
