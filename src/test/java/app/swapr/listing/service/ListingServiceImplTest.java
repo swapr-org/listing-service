@@ -19,6 +19,7 @@ import app.swapr.listing.dto.LocationRequest;
 import app.swapr.listing.dto.NearbyListingPage;
 import app.swapr.listing.dto.NearbyListingResponse;
 import app.swapr.listing.dto.PublicListingResponse;
+import app.swapr.listing.dto.TradeRequest;
 import app.swapr.listing.exception.ConflictException;
 import app.swapr.listing.exception.FieldError;
 import app.swapr.listing.exception.ForbiddenException;
@@ -35,6 +36,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
@@ -58,6 +60,7 @@ class ListingServiceImplTest {
   private static final UUID OTHER = UUID.randomUUID();
   private static final UUID CATEGORY = UUID.randomUUID();
   private static final UUID LISTING_ID = UUID.randomUUID();
+  private static final UUID TRADE_ID = UUID.randomUUID();
   private static final String TOKEN = "caller-token";
   private static final Instant CREATED = Instant.parse("2026-01-01T10:00:00Z");
   private static final Instant NOW = Instant.parse("2026-02-02T12:30:00Z");
@@ -536,6 +539,80 @@ class ListingServiceImplTest {
     assertThat(errorsOf(() -> listingService.nearby(OTHER, TOKEN, "north", "2", null, null, null, null)))
         .containsExactlyInAnyOrder(new FieldError("latitude", "must be a number from -90 to 90"),
             new FieldError("radiusKm", "is required"));
+  }
+
+  @Test
+  void tradeMarksEveryItemTradedUnderTheTradeId() {
+    Listing bike = listingWithId(UUID.randomUUID());
+    Listing lamp = new Listing(UUID.randomUUID(), OTHER, details(), CREATED);
+    when(listingRepository.lockAllByIds(any())).thenReturn(List.of(bike, lamp));
+
+    listingService.trade(new TradeRequest(TRADE_ID, List.of(bike.id(), lamp.id())));
+
+    assertThat(List.of(bike, lamp)).allSatisfy(item -> {
+      assertThat(item.status()).isEqualTo(ListingStatus.TRADED);
+      assertThat(item.tradeId()).isEqualTo(TRADE_ID);
+      assertThat(item.updatedAt()).isEqualTo(NOW);
+    });
+    verify(listingRepository).saveAll(List.of(bike, lamp));
+  }
+
+  @Test
+  void tradeListsEveryUnavailableItemOnceInRequestOrderAndChangesNothing() {
+    Listing available = listingWithId(UUID.randomUUID());
+    Listing gone = withdrawn(listingWithId(UUID.randomUUID()));
+    Listing taken = listingWithId(UUID.randomUUID());
+    taken.trade(UUID.randomUUID(), CREATED);
+    Listing sameTrade = listingWithId(UUID.randomUUID());
+    sameTrade.trade(TRADE_ID, CREATED);
+    UUID unknown = UUID.randomUUID();
+    when(listingRepository.lockAllByIds(any())).thenReturn(List.of(available, gone, taken, sameTrade));
+
+    assertThatThrownBy(() -> listingService.trade(new TradeRequest(TRADE_ID,
+        List.of(unknown, sameTrade.id(), available.id(), taken.id(), gone.id(), unknown, gone.id()))))
+        .isInstanceOfSatisfying(ConflictException.class, conflict -> assertThat(conflict.itemIds())
+            .containsExactly(unknown, sameTrade.id(), taken.id(), gone.id()));
+
+    assertThat(available.status()).isEqualTo(ListingStatus.AVAILABLE);
+    assertThat(available.updatedAt()).isEqualTo(CREATED);
+    verify(listingRepository, never()).saveAll(any());
+  }
+
+  @Test
+  void repeatingTradeChangesNothing() {
+    Listing bike = listingWithId(UUID.randomUUID());
+    bike.trade(TRADE_ID, CREATED);
+    Listing lamp = listingWithId(UUID.randomUUID());
+    lamp.trade(TRADE_ID, CREATED);
+    when(listingRepository.lockAllByIds(any())).thenReturn(List.of(bike, lamp));
+
+    listingService.trade(new TradeRequest(TRADE_ID, List.of(bike.id(), lamp.id(), bike.id())));
+
+    assertThat(List.of(bike, lamp)).allSatisfy(item -> assertThat(item.updatedAt()).isEqualTo(CREATED));
+    verify(listingRepository, never()).saveAll(any());
+  }
+
+  @Test
+  void tradeRequiresTradeIdAndItemIds() {
+    assertThat(errorsOf(() -> listingService.trade(new TradeRequest(null, null))))
+        .containsExactly(new FieldError("tradeId", "is required"), new FieldError("itemIds", "is required"));
+    verifyNoInteractions(listingRepository);
+  }
+
+  @Test
+  void tradeRejectsAnEmptyItemList() {
+    assertThat(errorsOf(() -> listingService.trade(new TradeRequest(TRADE_ID, List.of()))))
+        .containsExactly(new FieldError("itemIds", "must not be empty"));
+    verifyNoInteractions(listingRepository);
+  }
+
+  @Test
+  void tradeRejectsNullItemId() {
+    TradeRequest request = new TradeRequest(TRADE_ID, Arrays.asList(UUID.randomUUID(), null));
+
+    assertThat(errorsOf(() -> listingService.trade(request)))
+        .containsExactly(new FieldError("itemIds", "must not contain null"));
+    verifyNoInteractions(listingRepository);
   }
 
   private List<FieldError> errorsOf(org.junit.jupiter.api.function.Executable call) {

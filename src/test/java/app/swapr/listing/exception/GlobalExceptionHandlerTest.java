@@ -3,6 +3,7 @@ package app.swapr.listing.exception;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -13,6 +14,26 @@ import org.springframework.orm.ObjectOptimisticLockingFailureException;
 class GlobalExceptionHandlerTest {
 
   private final GlobalExceptionHandler handler = new GlobalExceptionHandler();
+
+  @Test
+  void conflictOverItemsNamesThem() {
+    MockHttpServletRequest request = new MockHttpServletRequest("POST", "/internal/v1/items/trade");
+    UUID itemId = UUID.randomUUID();
+
+    ProblemDetail problem = handler.conflict(new ConflictException("Taken.", List.of(itemId)), request);
+
+    assertThat(problem.getStatus()).isEqualTo(HttpStatus.CONFLICT.value());
+    assertThat(problem.getProperties()).containsEntry("itemIds", List.of(itemId));
+  }
+
+  @Test
+  void conflictWithoutItemsHasNoItemIds() {
+    MockHttpServletRequest request = new MockHttpServletRequest("PUT", "/v1/listings/42");
+
+    ProblemDetail problem = handler.conflict(new ConflictException("Not available."), request);
+
+    assertThat(problem.getProperties()).isNull();
+  }
 
   @Test
   void saveOverStaleListingBecomesConflict() {

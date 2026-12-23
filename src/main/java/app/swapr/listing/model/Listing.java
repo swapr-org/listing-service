@@ -51,6 +51,9 @@ public class Listing {
   @Enumerated(EnumType.STRING)
   private ListingStatus status;
 
+  @Column(name = "trade_id")
+  private UUID tradeId;
+
   @JdbcTypeCode(SqlTypes.GEOGRAPHY)
   @Column(columnDefinition = "geography(Point,4326)")
   private Point location;
@@ -95,6 +98,13 @@ public class Listing {
   /** Marks the listing withdrawn, updated at {@code now}. */
   public void withdraw(Instant now) {
     this.status = ListingStatus.WITHDRAWN;
+    this.updatedAt = now;
+  }
+
+  /** Marks the listing traded under {@code tradeId}, updated at {@code now}. */
+  public void trade(UUID tradeId, Instant now) {
+    this.status = ListingStatus.TRADED;
+    this.tradeId = tradeId;
     this.updatedAt = now;
   }
 
@@ -149,6 +159,11 @@ public class Listing {
   /** Returns the status. */
   public ListingStatus status() {
     return status;
+  }
+
+  /** Returns the ID of the trade that took the item, or null. */
+  public UUID tradeId() {
+    return tradeId;
   }
 
   /** Returns the location point, with x as longitude. */

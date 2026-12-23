@@ -30,7 +30,11 @@ class GlobalExceptionHandler {
 
   @ExceptionHandler(ConflictException.class)
   ProblemDetail conflict(ConflictException exception, HttpServletRequest request) {
-    return problem(HttpStatus.CONFLICT, exception.getMessage(), request);
+    ProblemDetail problem = problem(HttpStatus.CONFLICT, exception.getMessage(), request);
+    if (!exception.itemIds().isEmpty()) {
+      problem.setProperty("itemIds", exception.itemIds());
+    }
+    return problem;
   }
 
   @ExceptionHandler(OptimisticLockingFailureException.class)

@@ -9,6 +9,7 @@ import app.swapr.listing.dto.LocationRequest;
 import app.swapr.listing.dto.NearbyListingPage;
 import app.swapr.listing.dto.NearbyListingResponse;
 import app.swapr.listing.dto.PublicListingResponse;
+import app.swapr.listing.dto.TradeRequest;
 import app.swapr.listing.exception.FieldError;
 import app.swapr.listing.model.Condition;
 import app.swapr.listing.model.ListingStatus;
@@ -38,7 +39,7 @@ class NativeImageHints implements RuntimeHintsRegistrar {
     new BindingReflectionHintsRegistrar().registerReflectionHints(hints.reflection(),
         FieldError.class, ListingRequest.class, LocationRequest.class, ListingResponse.class,
         PublicListingResponse.class, CityResponse.class, ListingPage.class, CategoryNode.class,
-        NearbyListingResponse.class, NearbyListingPage.class, NearbyHit.class,
+        NearbyListingResponse.class, NearbyListingPage.class, NearbyHit.class, TradeRequest.class,
         Condition.class, ValueBand.class, ListingStatus.class);
     hints.reflection().registerType(Geometry.class, MemberCategory.values());
     hints.reflection().registerType(Point.class, MemberCategory.values());
