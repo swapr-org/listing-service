@@ -20,11 +20,11 @@ import app.swapr.listing.model.ListingStatus;
 import app.swapr.listing.model.ValueBand;
 import app.swapr.listing.repository.ListingRepository;
 import app.swapr.listing.repository.NearbyHit;
+import app.swapr.listing.util.Now;
 import app.swapr.listing.util.TrimmedText;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -61,11 +61,14 @@ class ListingServiceImpl implements ListingService {
 
   private final ListingRepository listingRepository;
   private final TaxonomyClient taxonomyClient;
+  private final PhotoStorage photoStorage;
   private final Clock clock;
 
-  ListingServiceImpl(ListingRepository listingRepository, TaxonomyClient taxonomyClient, Clock clock) {
+  ListingServiceImpl(ListingRepository listingRepository, TaxonomyClient taxonomyClient, PhotoStorage photoStorage,
+      Clock clock) {
     this.listingRepository = listingRepository;
     this.taxonomyClient = taxonomyClient;
+    this.photoStorage = photoStorage;
     this.clock = clock;
   }
 
@@ -73,47 +76,44 @@ class ListingServiceImpl implements ListingService {
   public ListingResponse create(UUID callerId, String bearerToken, ListingRequest request)
       throws ValidationException, TaxonomyUnavailableException {
     Listing.Details details = validDetails(bearerToken, request);
-    Listing listing = new Listing(UUID.randomUUID(), callerId, details, now());
+    Listing listing = new Listing(UUID.randomUUID(), callerId, details, Now.of(clock));
     listingRepository.save(listing);
-    return ListingResponse.from(listing);
+    return ListingResponse.from(listing, photoStorage::presignDownload);
   }
 
   @Override
   @Transactional(readOnly = true)
   public ListingView get(UUID callerId, UUID id) throws NotFoundException {
-    Listing listing = listingRepository.findById(id).orElseThrow(ListingServiceImpl::notFound);
+    Listing listing = listingRepository.findById(id).orElseThrow(ListingAccess::notFound);
     if (listing.ownerId().equals(callerId)) {
-      return ListingResponse.from(listing);
+      return ListingResponse.from(listing, photoStorage::presignDownload);
     }
     if (listing.status() != ListingStatus.AVAILABLE) {
-      throw notFound();
+      throw ListingAccess.notFound();
     }
-    return PublicListingResponse.from(listing);
+    return PublicListingResponse.from(listing, photoStorage::presignDownload);
   }
 
   @Override
   public ListingResponse update(UUID callerId, String bearerToken, UUID id, ListingRequest request)
       throws NotFoundException, ForbiddenException, ConflictException, ValidationException,
       TaxonomyUnavailableException {
-    Listing listing = ownedBy(callerId, id);
-    if (listing.status() != ListingStatus.AVAILABLE) {
-      throw new ConflictException("Only an available listing can be edited.");
-    }
-    listing.replace(validDetails(bearerToken, request), now());
+    Listing listing = ListingAccess.editable(listingRepository, callerId, id);
+    listing.replace(validDetails(bearerToken, request), Now.of(clock));
     listingRepository.save(listing);
-    return ListingResponse.from(listing);
+    return ListingResponse.from(listing, photoStorage::presignDownload);
   }
 
   @Override
   public void withdraw(UUID callerId, UUID id) throws NotFoundException, ForbiddenException, ConflictException {
-    Listing listing = ownedBy(callerId, id);
+    Listing listing = ListingAccess.ownedBy(listingRepository, callerId, id);
     if (listing.status() == ListingStatus.WITHDRAWN) {
       return;
     }
     if (listing.status() == ListingStatus.TRADED) {
       throw new ConflictException("A traded listing cannot be withdrawn.");
     }
-    listing.withdraw(now());
+    listing.withdraw(Now.of(clock));
     listingRepository.save(listing);
   }
 
@@ -138,7 +138,9 @@ class ListingServiceImpl implements ListingService {
         .orElseGet(() -> listingRepository.firstPage(callerId, window));
     List<Listing> items = rows.size() > size ? rows.subList(0, size) : rows;
     String nextCursor = rows.size() > size ? Position.of(items.get(size - 1)).encode() : null;
-    return new ListingPage(items.stream().map(ListingResponse::from).toList(), nextCursor);
+    List<ListingResponse> responses = items.stream()
+        .map(listing -> ListingResponse.from(listing, photoStorage::presignDownload)).toList();
+    return new ListingPage(responses, nextCursor);
   }
 
   @Override
@@ -204,7 +206,9 @@ class ListingServiceImpl implements ListingService {
         .stream().collect(Collectors.toMap(Listing::id, Function.identity()));
     List<NearbyListingResponse> items = kept.stream()
         .filter(hit -> byId.containsKey(hit.getId()))
-        .map(hit -> NearbyListingResponse.from(byId.get(hit.getId()), hit.getDistance())).toList();
+        .map(hit -> NearbyListingResponse.from(byId.get(hit.getId()), hit.getDistance(),
+            photoStorage::presignDownload))
+        .toList();
     String nextCursor = null;
     if (hits.size() > size) {
       NearbyHit last = kept.get(size - 1);
@@ -250,26 +254,9 @@ class ListingServiceImpl implements ListingService {
 
   @Override
   public void deleteAllByOwner(UUID ownerId) {
+    List<UUID> ids = listingRepository.idsByOwner(ownerId);
     listingRepository.deleteAllByOwner(ownerId);
-  }
-
-  private Listing ownedBy(UUID callerId, UUID id) throws NotFoundException, ForbiddenException {
-    Listing listing = listingRepository.findById(id).orElseThrow(ListingServiceImpl::notFound);
-    if (!listing.ownerId().equals(callerId)) {
-      if (listing.status() != ListingStatus.AVAILABLE) {
-        throw notFound();
-      }
-      throw new ForbiddenException("You can only change your own listings.");
-    }
-    return listing;
-  }
-
-  private Instant now() {
-    return clock.instant().truncatedTo(ChronoUnit.MICROS);
-  }
-
-  private static NotFoundException notFound() {
-    return new NotFoundException("Listing not found.");
+    AfterCommit.run(() -> ids.forEach(photoStorage::deleteAll));
   }
 
   private Listing.Details validDetails(String bearerToken, ListingRequest request)

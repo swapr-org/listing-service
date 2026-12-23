@@ -34,6 +34,10 @@ public interface ListingRepository extends JpaRepository<Listing, UUID> {
   List<Listing> pageAfter(@Param("ownerId") UUID ownerId, @Param("createdAt") Instant createdAt,
       @Param("id") UUID id, Pageable page);
 
+  /** Returns the IDs of every listing an owner has. */
+  @Query("select l.id from Listing l where l.ownerId = :ownerId")
+  List<UUID> idsByOwner(@Param("ownerId") UUID ownerId);
+
   /** Deletes every listing an owner has. */
   @Modifying
   @Query("delete from Listing l where l.ownerId = :ownerId")
