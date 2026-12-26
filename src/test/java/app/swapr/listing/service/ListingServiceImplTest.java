@@ -320,6 +320,27 @@ class ListingServiceImplTest {
   }
 
   @Test
+  void updateWithoutLocationKeepsTheStoredPointAndCity() {
+    Listing listing = new Listing(LISTING_ID, OWNER, new Listing.Details("Bike", "Red", CATEGORY, Condition.GOOD,
+        ValueBand.OVER_500, 47.37, 8.54, "Zurich", "ZH", "CH"), CREATED);
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing));
+    when(taxonomyClient.isLeaf(TOKEN, CATEGORY)).thenReturn(true);
+    ListingRequest request = request("Car", "Blue", CATEGORY.toString(), "POOR", "UNDER_25", null);
+
+    ListingResponse response = listingService.update(OWNER, TOKEN, LISTING_ID, request);
+
+    ArgumentCaptor<Listing> saved = ArgumentCaptor.forClass(Listing.class);
+    verify(listingRepository).save(saved.capture());
+    assertThat(saved.getValue().title()).isEqualTo("Car");
+    assertThat(saved.getValue().location().getX()).isEqualTo(8.54);
+    assertThat(saved.getValue().location().getY()).isEqualTo(47.37);
+    assertThat(saved.getValue().cityName()).isEqualTo("Zurich");
+    assertThat(saved.getValue().region()).isEqualTo("ZH");
+    assertThat(saved.getValue().countryCode()).isEqualTo("CH");
+    assertThat(response.city().name()).isEqualTo("Zurich");
+  }
+
+  @Test
   void updateRejectsInvalidFieldsOfAnEditableListing() {
     when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing(OWNER)));
     ListingRequest request = request("", "Red", CATEGORY.toString(), "GOOD", "UNDER_25", validLocation());
@@ -327,6 +348,27 @@ class ListingServiceImplTest {
     assertThatThrownBy(() -> listingService.update(OWNER, TOKEN, LISTING_ID, request))
         .isInstanceOf(ValidationException.class);
     verify(listingRepository, never()).save(any());
+  }
+
+  @Test
+  void updateRejectsAnIncompleteLocation() {
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing(OWNER)));
+    ListingRequest request = request("Car", "Blue", CATEGORY.toString(), "POOR", "UNDER_25",
+        new LocationRequest(10.0, 20.0, null, null, "CH"));
+
+    assertThat(errorsOf(() -> listingService.update(OWNER, TOKEN, LISTING_ID, request)))
+        .isEqualTo(List.of(new FieldError("location.city", "is required")));
+    verify(listingRepository, never()).save(any());
+  }
+
+  @Test
+  void updateRequiresEveryFieldExceptTheLocation() {
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing(OWNER)));
+    ListingRequest request = request(null, null, null, null, null, null);
+
+    assertThat(errorsOf(() -> listingService.update(OWNER, TOKEN, LISTING_ID, request)))
+        .extracting(FieldError::field)
+        .containsExactly("title", "description", "categoryId", "condition", "valueBand");
   }
 
   @Test

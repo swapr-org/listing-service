@@ -78,7 +78,7 @@ class ListingServiceImpl implements ListingService {
   @Override
   public ListingResponse create(UUID callerId, String bearerToken, ListingRequest request)
       throws ValidationException, TaxonomyUnavailableException {
-    Listing.Details details = validDetails(bearerToken, request);
+    Listing.Details details = validDetails(bearerToken, request, request.location());
     Listing listing = new Listing(UUID.randomUUID(), callerId, details, Now.of(clock));
     listingRepository.save(listing);
     return ListingResponse.from(listing, photoStorage::presignDownload);
@@ -107,7 +107,8 @@ class ListingServiceImpl implements ListingService {
       throws NotFoundException, ForbiddenException, ConflictException, ValidationException,
       TaxonomyUnavailableException {
     Listing listing = ListingAccess.editable(listingRepository, callerId, id);
-    listing.replace(validDetails(bearerToken, request), Now.of(clock));
+    LocationRequest location = request.location() == null ? LocationRequest.from(listing) : request.location();
+    listing.replace(validDetails(bearerToken, request, location), Now.of(clock));
     listingRepository.save(listing);
     return ListingResponse.from(listing, photoStorage::presignDownload);
   }
@@ -320,7 +321,7 @@ class ListingServiceImpl implements ListingService {
     AfterCommit.run(() -> ids.forEach(photoStorage::deleteAll));
   }
 
-  private Listing.Details validDetails(String bearerToken, ListingRequest request)
+  private Listing.Details validDetails(String bearerToken, ListingRequest request, LocationRequest location)
       throws ValidationException, TaxonomyUnavailableException {
     List<FieldError> errors = new ArrayList<>();
     final String title = validText(request.title(), "title", MAX_TITLE_LENGTH, errors);
@@ -328,7 +329,6 @@ class ListingServiceImpl implements ListingService {
     Optional<UUID> categoryId = validCategoryId(request.categoryId(), errors);
     final Condition condition = validEnum(Condition.class, request.condition(), "condition", errors);
     final ValueBand valueBand = validEnum(ValueBand.class, request.valueBand(), "valueBand", errors);
-    LocationRequest location = request.location();
     Listing.Details place = null;
     if (location == null) {
       errors.add(new FieldError("location", "is required"));
