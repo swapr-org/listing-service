@@ -21,6 +21,7 @@ import app.swapr.listing.model.ListingStatus;
 import app.swapr.listing.model.ValueBand;
 import app.swapr.listing.repository.ListingRepository;
 import app.swapr.listing.repository.NearbyHit;
+import app.swapr.listing.util.Kilometres;
 import app.swapr.listing.util.Now;
 import app.swapr.listing.util.TrimmedText;
 import java.nio.charset.StandardCharsets;
@@ -85,7 +86,9 @@ class ListingServiceImpl implements ListingService {
 
   @Override
   @Transactional(readOnly = true)
-  public ListingView get(UUID callerId, UUID id) throws NotFoundException {
+  public ListingView get(UUID callerId, UUID id, String latitude, String longitude)
+      throws NotFoundException, ValidationException {
+    Optional<Point> from = optionalPoint(latitude, longitude);
     Listing listing = listingRepository.findById(id).orElseThrow(ListingAccess::notFound);
     if (listing.ownerId().equals(callerId)) {
       return ListingResponse.from(listing, photoStorage::presignDownload);
@@ -93,7 +96,10 @@ class ListingServiceImpl implements ListingService {
     if (listing.status() != ListingStatus.AVAILABLE) {
       throw ListingAccess.notFound();
     }
-    return PublicListingResponse.from(listing, photoStorage::presignDownload);
+    Integer distanceKm = from
+        .map(p -> Kilometres.fromMetres(listingRepository.distanceMetres(id, p.latitude(), p.longitude())))
+        .orElse(null);
+    return PublicListingResponse.from(listing, photoStorage::presignDownload, distanceKm);
   }
 
   @Override
@@ -268,6 +274,19 @@ class ListingServiceImpl implements ListingService {
     return new FieldError("categoryId", "must be the ID of an existing category");
   }
 
+  private static Optional<Point> optionalPoint(String latitude, String longitude) throws ValidationException {
+    if (latitude == null && longitude == null) {
+      return Optional.empty();
+    }
+    List<FieldError> errors = new ArrayList<>();
+    Double lat = browseCoordinate(latitude, "latitude", MAX_LATITUDE, errors);
+    Double lon = browseCoordinate(longitude, "longitude", MAX_LONGITUDE, errors);
+    if (!errors.isEmpty()) {
+      throw new ValidationException(errors);
+    }
+    return Optional.of(new Point(lat, lon));
+  }
+
   private static Double browseCoordinate(String raw, String field, double limit, List<FieldError> errors) {
     return validCoordinate(parsedCoordinate(raw), field, limit, errors);
   }
@@ -412,6 +431,9 @@ class ListingServiceImpl implements ListingService {
       errors.add(new FieldError(field, "must be one of " + names));
       return null;
     }
+  }
+
+  private record Point(double latitude, double longitude) {
   }
 
   private record Position(Instant createdAt, UUID id) {

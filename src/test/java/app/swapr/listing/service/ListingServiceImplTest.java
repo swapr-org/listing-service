@@ -49,6 +49,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -225,25 +226,28 @@ class ListingServiceImplTest {
     Listing listing = withdrawn(listing(OWNER));
     when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing));
 
-    ListingView view = listingService.get(OWNER, LISTING_ID);
+    ListingView view = listingService.get(OWNER, LISTING_ID, "47.37", "8.54");
 
     assertThat(view).isInstanceOfSatisfying(ListingResponse.class, owner -> {
       assertThat(owner.status()).isEqualTo(ListingStatus.WITHDRAWN);
       assertThat(owner.valueBand()).isEqualTo(ValueBand.OVER_500);
     });
+    verify(listingRepository, never()).distanceMetres(any(), anyDouble(), anyDouble());
   }
 
   @Test
   void getGivesOthersThePublicViewOfAnAvailableListing() {
     when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing(OWNER)));
 
-    ListingView view = listingService.get(OTHER, LISTING_ID);
+    ListingView view = listingService.get(OTHER, LISTING_ID, null, null);
 
     assertThat(view).isInstanceOfSatisfying(PublicListingResponse.class, publicView -> {
       assertThat(publicView.id()).isEqualTo(LISTING_ID);
       assertThat(publicView.title()).isEqualTo("Bike");
       assertThat(publicView.city().countryCode()).isEqualTo("CH");
+      assertThat(publicView.distanceKm()).isNull();
     });
+    verify(listingRepository, never()).distanceMetres(any(), anyDouble(), anyDouble());
   }
 
   @Test
@@ -252,8 +256,43 @@ class ListingServiceImplTest {
     UUID unknown = UUID.randomUUID();
     when(listingRepository.findById(unknown)).thenReturn(Optional.empty());
 
-    assertThatThrownBy(() -> listingService.get(OTHER, LISTING_ID)).isInstanceOf(NotFoundException.class);
-    assertThatThrownBy(() -> listingService.get(OTHER, unknown)).isInstanceOf(NotFoundException.class);
+    assertThatThrownBy(() -> listingService.get(OTHER, LISTING_ID, "1", "2")).isInstanceOf(NotFoundException.class);
+    assertThatThrownBy(() -> listingService.get(OTHER, unknown, "1", "2")).isInstanceOf(NotFoundException.class);
+    verify(listingRepository, never()).distanceMetres(any(), anyDouble(), anyDouble());
+  }
+
+  @Test
+  void getGivesOthersTheDistanceFromThePointInWholeKilometres() {
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing(OWNER)));
+    when(listingRepository.distanceMetres(LISTING_ID, 47.37, 8.54)).thenReturn(12_500.0);
+
+    ListingView view = listingService.get(OTHER, LISTING_ID, "47.37", "8.54");
+
+    assertThat(((PublicListingResponse) view).distanceKm()).isEqualTo(13);
+  }
+
+  @Test
+  void getNeverShowsLessThanOneKilometre() {
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing(OWNER)));
+    when(listingRepository.distanceMetres(LISTING_ID, 1, 2)).thenReturn(20.0);
+
+    ListingView view = listingService.get(OTHER, LISTING_ID, "1", "2");
+
+    assertThat(((PublicListingResponse) view).distanceKm()).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @CsvSource(nullValues = "none", value = {
+      "47, none, longitude, is required",
+      "none, 8, latitude, is required",
+      "91, 8, latitude, must be a number from -90 to 90",
+      "47, east, longitude, must be a number from -180 to 180"
+  })
+  void getRejectsBadPointBeforeLookingTheListingUp(String latitude, String longitude, String field,
+      String message) {
+    assertThat(errorsOf(() -> listingService.get(OTHER, LISTING_ID, latitude, longitude)))
+        .containsExactly(new FieldError(field, message));
+    verifyNoInteractions(listingRepository);
   }
 
   @Test
@@ -723,8 +762,8 @@ class ListingServiceImplTest {
     listing.replacePhotos(List.of(first, second), CREATED);
     when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing));
 
-    ListingResponse owner = (ListingResponse) listingService.get(OWNER, LISTING_ID);
-    PublicListingResponse other = (PublicListingResponse) listingService.get(OTHER, LISTING_ID);
+    ListingResponse owner = (ListingResponse) listingService.get(OWNER, LISTING_ID, null, null);
+    PublicListingResponse other = (PublicListingResponse) listingService.get(OTHER, LISTING_ID, null, null);
 
     assertThat(owner.photos()).extracting(PhotoResponse::id).containsExactly(first, second);
     assertThat(other.photos()).extracting(PhotoResponse::id).containsExactly(first, second);
