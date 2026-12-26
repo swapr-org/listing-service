@@ -20,8 +20,12 @@ public interface ListingService {
   ListingResponse create(UUID callerId, String bearerToken, ListingRequest request)
       throws ValidationException, TaxonomyUnavailableException;
 
-  /** Returns the owner view to the owner and the public view of an available listing to anyone else. */
-  ListingView get(UUID callerId, UUID id) throws NotFoundException;
+  /**
+   * Returns the owner view to the owner and the public view of an available listing to anyone else. The public
+   * view carries the distance from the point when both coordinates are sent.
+   */
+  ListingView get(UUID callerId, UUID id, String latitude, String longitude)
+      throws NotFoundException, ValidationException;
 
   /** Replaces the editable fields of the caller's available listing. */
   ListingResponse update(UUID callerId, String bearerToken, UUID id, ListingRequest request)
