@@ -61,8 +61,10 @@ class ListingController {
   }
 
   @GetMapping("/{id}")
-  ListingView get(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) throws NotFoundException {
-    return listingService.get(userId(jwt), id);
+  ListingView get(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id,
+      @RequestParam(required = false) String latitude, @RequestParam(required = false) String longitude)
+      throws NotFoundException, ValidationException {
+    return listingService.get(userId(jwt), id, latitude, longitude);
   }
 
   @PutMapping("/{id}")

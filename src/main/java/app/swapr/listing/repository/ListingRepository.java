@@ -50,6 +50,11 @@ public interface ListingRepository extends JpaRepository<Listing, UUID> {
   @Query("delete from Listing l where l.ownerId = :ownerId")
   void deleteAllByOwner(@Param("ownerId") UUID ownerId);
 
+  /** Returns one listing's distance in metres from a point. */
+  @Query(value = "select " + DISTANCE + " from listings l where l.id = :id", nativeQuery = true)
+  double distanceMetres(@Param("id") UUID id, @Param("latitude") double latitude,
+      @Param("longitude") double longitude);
+
   /** Returns the nearest available listings of other owners within the radius, nearest first. */
   @Query(value = NEARBY_SELECT + NEARBY_FILTER + NEARBY_ORDER, nativeQuery = true)
   List<NearbyHit> nearby(@Param("ownerId") UUID ownerId, @Param("latitude") double latitude,
