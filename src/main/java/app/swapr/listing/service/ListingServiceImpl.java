@@ -101,7 +101,7 @@ class ListingServiceImpl implements ListingService {
       throws NotFoundException, ForbiddenException, ConflictException, ValidationException,
       TaxonomyUnavailableException {
     Listing listing = ListingAccess.editable(listingRepository, callerId, id);
-    LocationRequest location = request.location() == null ? storedLocation(listing) : request.location();
+    LocationRequest location = request.location() == null ? LocationRequest.from(listing) : request.location();
     listing.replace(validDetails(bearerToken, request, location), Now.of(clock));
     listingRepository.save(listing);
     return ListingResponse.from(listing, photoStorage::presignDownload);
@@ -300,11 +300,6 @@ class ListingServiceImpl implements ListingService {
     List<UUID> ids = listingRepository.idsByOwner(ownerId);
     listingRepository.deleteAllByOwner(ownerId);
     AfterCommit.run(() -> ids.forEach(photoStorage::deleteAll));
-  }
-
-  private static LocationRequest storedLocation(Listing listing) {
-    return new LocationRequest(listing.location().getY(), listing.location().getX(), listing.cityName(),
-        listing.region(), listing.countryCode());
   }
 
   private Listing.Details validDetails(String bearerToken, ListingRequest request, LocationRequest location)
