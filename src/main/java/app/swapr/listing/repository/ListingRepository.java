@@ -19,6 +19,8 @@ public interface ListingRepository extends JpaRepository<Listing, UUID> {
   String POINT = "CAST(ST_SetSRID(ST_MakePoint(:longitude, :latitude), 4326) AS geography)";
   String DISTANCE = "ST_Distance(l.location, " + POINT + ")";
   String NEARBY_SELECT = "select l.id as id, " + DISTANCE + " as distance from listings l ";
+  String CANDIDATE_SELECT = "select l.id as id, l.owner_id as \"ownerId\", l.category_id as \"categoryId\", "
+      + "l.value_band as \"valueBand\", " + DISTANCE + " as distance from listings l ";
   String NEARBY_FILTER = "where l.status = 'AVAILABLE' and l.owner_id <> :ownerId "
       + "and ST_DWithin(l.location, " + POINT + ", :radiusMetres) ";
   String NEARBY_CATEGORIES = "and l.category_id in (:categoryIds) ";
@@ -35,6 +37,11 @@ public interface ListingRepository extends JpaRepository<Listing, UUID> {
       + "order by l.createdAt desc, l.id desc")
   List<Listing> pageAfter(@Param("ownerId") UUID ownerId, @Param("createdAt") Instant createdAt,
       @Param("id") UUID id, Pageable page);
+
+  /** Returns every available listing an owner has, newest first. */
+  @Query("select l from Listing l where l.ownerId = :ownerId "
+      + "and l.status = app.swapr.listing.model.ListingStatus.AVAILABLE order by l.createdAt desc, l.id desc")
+  List<Listing> availableByOwner(@Param("ownerId") UUID ownerId);
 
   /** Returns the IDs of every listing an owner has. */
   @Query("select l.id from Listing l where l.ownerId = :ownerId")
@@ -54,6 +61,11 @@ public interface ListingRepository extends JpaRepository<Listing, UUID> {
   @Query(value = "select " + DISTANCE + " from listings l where l.id = :id", nativeQuery = true)
   double distanceMetres(@Param("id") UUID id, @Param("latitude") double latitude,
       @Param("longitude") double longitude);
+
+  /** Returns every available listing of other owners within the radius, nearest first. */
+  @Query(value = CANDIDATE_SELECT + NEARBY_FILTER + NEARBY_ORDER, nativeQuery = true)
+  List<CandidateHit> candidates(@Param("ownerId") UUID ownerId, @Param("latitude") double latitude,
+      @Param("longitude") double longitude, @Param("radiusMetres") double radiusMetres);
 
   /** Returns the nearest available listings of other owners within the radius, nearest first. */
   @Query(value = NEARBY_SELECT + NEARBY_FILTER + NEARBY_ORDER, nativeQuery = true)

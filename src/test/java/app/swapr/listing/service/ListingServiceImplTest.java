@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import app.swapr.listing.dto.CandidateListing;
 import app.swapr.listing.dto.ListingPage;
 import app.swapr.listing.dto.ListingRequest;
 import app.swapr.listing.dto.ListingResponse;
@@ -19,6 +20,7 @@ import app.swapr.listing.dto.ListingView;
 import app.swapr.listing.dto.LocationRequest;
 import app.swapr.listing.dto.NearbyListingPage;
 import app.swapr.listing.dto.NearbyListingResponse;
+import app.swapr.listing.dto.OwnedListing;
 import app.swapr.listing.dto.PhotoResponse;
 import app.swapr.listing.dto.PublicListingResponse;
 import app.swapr.listing.dto.TradeRequest;
@@ -32,6 +34,7 @@ import app.swapr.listing.model.Condition;
 import app.swapr.listing.model.Listing;
 import app.swapr.listing.model.ListingStatus;
 import app.swapr.listing.model.ValueBand;
+import app.swapr.listing.repository.CandidateHit;
 import app.swapr.listing.repository.ListingRepository;
 import app.swapr.listing.repository.NearbyHit;
 import java.nio.charset.StandardCharsets;
@@ -658,6 +661,69 @@ class ListingServiceImplTest {
   }
 
   @Test
+  void candidatesMapsEveryRowInOrderWithItsDistanceUnrounded() {
+    UUID excluded = UUID.randomUUID();
+    UUID near = UUID.randomUUID();
+    UUID far = UUID.randomUUID();
+    when(listingRepository.candidates(excluded, 47.5, 8.5, 50000.0)).thenReturn(List.of(
+        candidate(near, OWNER, ValueBand.UNDER_25, 12.3456),
+        candidate(far, OTHER, ValueBand.OVER_500, 49999.875)));
+
+    assertThat(listingService.candidates("47.5", "8.5", "50", excluded.toString()).listings()).containsExactly(
+        new CandidateListing(near, OWNER, CATEGORY, ValueBand.UNDER_25, 12.3456),
+        new CandidateListing(far, OTHER, CATEGORY, ValueBand.OVER_500, 49999.875));
+  }
+
+  @Test
+  void candidatesReportsEveryMissingParameterAtOnce() {
+    assertThat(errorsOf(() -> listingService.candidates(null, null, null, null))).containsExactlyInAnyOrder(
+        new FieldError("latitude", "is required"),
+        new FieldError("longitude", "is required"),
+        new FieldError("radiusKm", "is required"),
+        new FieldError("excludeOwnerId", "is required"));
+    verifyNoInteractions(listingRepository);
+  }
+
+  @Test
+  void candidatesReportsEveryMalformedParameterAtOnce() {
+    assertThat(errorsOf(() -> listingService.candidates("north", "200", "101", "nope")))
+        .containsExactlyInAnyOrder(
+            new FieldError("latitude", "must be a number from -90 to 90"),
+            new FieldError("longitude", "must be a number from -180 to 180"),
+            new FieldError("radiusKm", "must be a whole number from 1 to 100"),
+            new FieldError("excludeOwnerId", "must be a UUID"));
+    verifyNoInteractions(listingRepository);
+  }
+
+  @Test
+  void candidatesWithNoMatchIsEmpty() {
+    assertThat(listingService.candidates("1", "2", "5", OTHER.toString()).listings()).isEmpty();
+  }
+
+  @Test
+  void availableByOwnerMapsTheOwnersListingsInOrder() {
+    Listing newer = listingWithId(UUID.randomUUID());
+    Listing older = listingWithId(UUID.randomUUID());
+    when(listingRepository.availableByOwner(OWNER)).thenReturn(List.of(newer, older));
+
+    assertThat(listingService.availableByOwner(OWNER.toString()).listings()).containsExactly(
+        new OwnedListing(newer.id(), CATEGORY, ValueBand.OVER_500),
+        new OwnedListing(older.id(), CATEGORY, ValueBand.OVER_500));
+  }
+
+  @Test
+  void availableByOwnerWithNoListingsIsEmpty() {
+    assertThat(listingService.availableByOwner(OTHER.toString()).listings()).isEmpty();
+  }
+
+  @Test
+  void availableByOwnerRejectsUserIdThatIsNotUuid() {
+    assertThat(errorsOf(() -> listingService.availableByOwner("nope")))
+        .containsExactly(new FieldError("userId", "must be a UUID"));
+    verifyNoInteractions(listingRepository);
+  }
+
+  @Test
   void tradeMarksEveryItemTradedUnderTheTradeId() {
     Listing bike = listingWithId(UUID.randomUUID());
     Listing lamp = new Listing(UUID.randomUUID(), OTHER, details(), CREATED);
@@ -745,6 +811,35 @@ class ListingServiceImplTest {
       @Override
       public UUID getId() {
         return listing.id();
+      }
+
+      @Override
+      public double getDistance() {
+        return distance;
+      }
+    };
+  }
+
+  private static CandidateHit candidate(UUID id, UUID ownerId, ValueBand valueBand, double distance) {
+    return new CandidateHit() {
+      @Override
+      public UUID getId() {
+        return id;
+      }
+
+      @Override
+      public UUID getOwnerId() {
+        return ownerId;
+      }
+
+      @Override
+      public UUID getCategoryId() {
+        return CATEGORY;
+      }
+
+      @Override
+      public ValueBand getValueBand() {
+        return valueBand;
       }
 
       @Override

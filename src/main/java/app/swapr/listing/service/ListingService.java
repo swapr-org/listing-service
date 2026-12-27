@@ -1,10 +1,12 @@
 package app.swapr.listing.service;
 
+import app.swapr.listing.dto.CandidateListings;
 import app.swapr.listing.dto.ListingPage;
 import app.swapr.listing.dto.ListingRequest;
 import app.swapr.listing.dto.ListingResponse;
 import app.swapr.listing.dto.ListingView;
 import app.swapr.listing.dto.NearbyListingPage;
+import app.swapr.listing.dto.OwnedListings;
 import app.swapr.listing.dto.TradeRequest;
 import app.swapr.listing.exception.ConflictException;
 import app.swapr.listing.exception.ForbiddenException;
@@ -44,6 +46,13 @@ public interface ListingService {
   /** Returns a page of other users' available listings within a radius of a point, nearest first. */
   NearbyListingPage nearby(UUID callerId, String bearerToken, String latitude, String longitude, String radiusKm,
       String categoryId, String cursor, String limit) throws ValidationException, TaxonomyUnavailableException;
+
+  /** Returns every available listing within a radius of a point, except one user's own, nearest first. */
+  CandidateListings candidates(String latitude, String longitude, String radiusKm, String excludeOwnerId)
+      throws ValidationException;
+
+  /** Returns every available listing of one user, newest first. */
+  OwnedListings availableByOwner(String userId) throws ValidationException;
 
   /** Hard-deletes every listing the user owns. */
   void deleteAllByOwner(UUID ownerId);

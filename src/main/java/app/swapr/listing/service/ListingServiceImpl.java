@@ -1,5 +1,7 @@
 package app.swapr.listing.service;
 
+import app.swapr.listing.dto.CandidateListing;
+import app.swapr.listing.dto.CandidateListings;
 import app.swapr.listing.dto.ListingPage;
 import app.swapr.listing.dto.ListingRequest;
 import app.swapr.listing.dto.ListingResponse;
@@ -7,6 +9,8 @@ import app.swapr.listing.dto.ListingView;
 import app.swapr.listing.dto.LocationRequest;
 import app.swapr.listing.dto.NearbyListingPage;
 import app.swapr.listing.dto.NearbyListingResponse;
+import app.swapr.listing.dto.OwnedListing;
+import app.swapr.listing.dto.OwnedListings;
 import app.swapr.listing.dto.PublicListingResponse;
 import app.swapr.listing.dto.TradeRequest;
 import app.swapr.listing.exception.ConflictException;
@@ -182,11 +186,7 @@ class ListingServiceImpl implements ListingService {
     List<FieldError> errors = new ArrayList<>();
     final Double lat = browseCoordinate(latitude, "latitude", MAX_LATITUDE, errors);
     final Double lon = browseCoordinate(longitude, "longitude", MAX_LONGITUDE, errors);
-    Integer radius = wholeNumber(radiusKm, MAX_RADIUS_KM);
-    if (radius == null) {
-      errors.add(radiusKm == null ? new FieldError("radiusKm", "is required")
-          : new FieldError("radiusKm", "must be a whole number from 1 to " + MAX_RADIUS_KM));
-    }
+    final Integer radius = browseRadius(radiusKm, errors);
     Integer size = limit == null ? Integer.valueOf(DEFAULT_LIMIT) : wholeNumber(limit, MAX_LIMIT);
     if (size == null) {
       errors.add(limitError());
@@ -214,6 +214,34 @@ class ListingServiceImpl implements ListingService {
       }
     }
     return nearbyPage(callerId, lat, lon, radius * METRES_PER_KM, leaves, after, size);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public CandidateListings candidates(String latitude, String longitude, String radiusKm, String excludeOwnerId)
+      throws ValidationException {
+    List<FieldError> errors = new ArrayList<>();
+    final Double lat = browseCoordinate(latitude, "latitude", MAX_LATITUDE, errors);
+    final Double lon = browseCoordinate(longitude, "longitude", MAX_LONGITUDE, errors);
+    final Integer radius = browseRadius(radiusKm, errors);
+    UUID excluded = validUuid(excludeOwnerId, "excludeOwnerId", errors);
+    if (!errors.isEmpty()) {
+      throw new ValidationException(errors);
+    }
+    List<CandidateListing> listings = listingRepository.candidates(excluded, lat, lon, radius * METRES_PER_KM)
+        .stream().map(CandidateListing::from).toList();
+    return new CandidateListings(listings);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public OwnedListings availableByOwner(String userId) throws ValidationException {
+    List<FieldError> errors = new ArrayList<>();
+    UUID ownerId = validUuid(userId, "userId", errors);
+    if (!errors.isEmpty()) {
+      throw new ValidationException(errors);
+    }
+    return new OwnedListings(listingRepository.availableByOwner(ownerId).stream().map(OwnedListing::from).toList());
   }
 
   private static void validTrade(TradeRequest request) throws ValidationException {
@@ -289,6 +317,28 @@ class ListingServiceImpl implements ListingService {
 
   private static Double browseCoordinate(String raw, String field, double limit, List<FieldError> errors) {
     return validCoordinate(parsedCoordinate(raw), field, limit, errors);
+  }
+
+  private static Integer browseRadius(String raw, List<FieldError> errors) {
+    Integer radius = wholeNumber(raw, MAX_RADIUS_KM);
+    if (radius == null) {
+      errors.add(raw == null ? new FieldError("radiusKm", "is required")
+          : new FieldError("radiusKm", "must be a whole number from 1 to " + MAX_RADIUS_KM));
+    }
+    return radius;
+  }
+
+  private static UUID validUuid(String raw, String field, List<FieldError> errors) {
+    if (raw == null) {
+      errors.add(new FieldError(field, "is required"));
+      return null;
+    }
+    try {
+      return UUID.fromString(raw);
+    } catch (IllegalArgumentException e) {
+      errors.add(new FieldError(field, "must be a UUID"));
+      return null;
+    }
   }
 
   private static Double parsedCoordinate(String raw) {
