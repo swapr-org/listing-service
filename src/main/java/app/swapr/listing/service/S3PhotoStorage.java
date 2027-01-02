@@ -117,7 +117,7 @@ class S3PhotoStorage implements PhotoStorage {
     }
   }
 
-  private void deleteKey(String key) {
+  private void deleteKey(String key) throws SdkException {
     s3.deleteObject(DeleteObjectRequest.builder()
         .bucket(bucket)
         .key(key)
