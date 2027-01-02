@@ -22,8 +22,8 @@ class TaxonomyClientImpl implements TaxonomyClient {
   private final RestClient restClient;
   private volatile Map<UUID, Taxon> taxa;
 
-  TaxonomyClientImpl(RestClient restClient) {
-    this.restClient = restClient;
+  TaxonomyClientImpl(RestClient userServiceClient) {
+    this.restClient = userServiceClient;
   }
 
   @Override

@@ -9,6 +9,7 @@ import app.swapr.listing.exception.ConflictException;
 import app.swapr.listing.exception.ForbiddenException;
 import app.swapr.listing.exception.NotFoundException;
 import app.swapr.listing.exception.TaxonomyUnavailableException;
+import app.swapr.listing.exception.TradeServiceUnavailableException;
 import app.swapr.listing.exception.ValidationException;
 import app.swapr.listing.service.ListingService;
 import java.net.URI;
@@ -77,7 +78,7 @@ class ListingController {
   @DeleteMapping("/{id}")
   @ResponseStatus(HttpStatus.NO_CONTENT)
   void withdraw(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id)
-      throws NotFoundException, ForbiddenException, ConflictException {
+      throws NotFoundException, ForbiddenException, ConflictException, TradeServiceUnavailableException {
     listingService.withdraw(userId(jwt), id);
   }
 

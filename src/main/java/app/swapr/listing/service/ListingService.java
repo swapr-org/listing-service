@@ -14,6 +14,7 @@ import app.swapr.listing.exception.ForbiddenException;
 import app.swapr.listing.exception.NotFoundException;
 import app.swapr.listing.exception.PhotoStorageUnavailableException;
 import app.swapr.listing.exception.TaxonomyUnavailableException;
+import app.swapr.listing.exception.TradeServiceUnavailableException;
 import app.swapr.listing.exception.ValidationException;
 import java.util.UUID;
 
@@ -36,8 +37,12 @@ public interface ListingService {
       throws NotFoundException, ForbiddenException, ConflictException, ValidationException,
       TaxonomyUnavailableException;
 
-  /** Withdraws the caller's listing; withdrawing a withdrawn listing changes nothing. */
-  void withdraw(UUID callerId, UUID id) throws NotFoundException, ForbiddenException, ConflictException;
+  /**
+   * Withdraws the caller's listing and cancels the pending offers that hold it. Withdrawing a withdrawn listing only
+   * cancels the offers again.
+   */
+  void withdraw(UUID callerId, UUID id)
+      throws NotFoundException, ForbiddenException, ConflictException, TradeServiceUnavailableException;
 
   /** Marks every requested item traded under the trade ID, or none; repeating a trade changes nothing. */
   void trade(TradeRequest request) throws ValidationException, ConflictException;

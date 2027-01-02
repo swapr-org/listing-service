@@ -36,6 +36,16 @@ class GlobalExceptionHandlerTest {
   }
 
   @Test
+  void failedOfferCancelBecomesUnavailableWithItsDetail() {
+    MockHttpServletRequest request = new MockHttpServletRequest("DELETE", "/v1/listings/42");
+
+    ProblemDetail problem = handler.unavailable(new TradeServiceUnavailableException("Try again."), request);
+
+    assertThat(problem.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
+    assertThat(problem.getDetail()).isEqualTo("Try again.");
+  }
+
+  @Test
   void saveOverStaleListingBecomesConflict() {
     MockHttpServletRequest request = new MockHttpServletRequest("PUT", "/v1/listings/42");
     ObjectOptimisticLockingFailureException stale =

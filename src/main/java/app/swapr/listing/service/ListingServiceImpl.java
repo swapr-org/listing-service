@@ -20,6 +20,7 @@ import app.swapr.listing.exception.ForbiddenException;
 import app.swapr.listing.exception.NotFoundException;
 import app.swapr.listing.exception.PhotoStorageUnavailableException;
 import app.swapr.listing.exception.TaxonomyUnavailableException;
+import app.swapr.listing.exception.TradeServiceUnavailableException;
 import app.swapr.listing.exception.ValidationException;
 import app.swapr.listing.model.Condition;
 import app.swapr.listing.model.Listing;
@@ -50,6 +51,7 @@ import org.springframework.core.env.Profiles;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -73,14 +75,16 @@ class ListingServiceImpl implements ListingService {
   private final ListingRepository listingRepository;
   private final TaxonomyClient taxonomyClient;
   private final PhotoStorage photoStorage;
+  private final TradeClient tradeClient;
   private final Clock clock;
   private final Environment environment;
 
   ListingServiceImpl(ListingRepository listingRepository, TaxonomyClient taxonomyClient, PhotoStorage photoStorage,
-      Clock clock, Environment environment) {
+      TradeClient tradeClient, Clock clock, Environment environment) {
     this.listingRepository = listingRepository;
     this.taxonomyClient = taxonomyClient;
     this.photoStorage = photoStorage;
+    this.tradeClient = tradeClient;
     this.clock = clock;
     this.environment = environment;
   }
@@ -124,16 +128,18 @@ class ListingServiceImpl implements ListingService {
   }
 
   @Override
-  public void withdraw(UUID callerId, UUID id) throws NotFoundException, ForbiddenException, ConflictException {
+  @Transactional(propagation = Propagation.NOT_SUPPORTED)
+  public void withdraw(UUID callerId, UUID id)
+      throws NotFoundException, ForbiddenException, ConflictException, TradeServiceUnavailableException {
     Listing listing = ListingAccess.ownedBy(listingRepository, callerId, id);
-    if (listing.status() == ListingStatus.WITHDRAWN) {
-      return;
-    }
     if (listing.status() == ListingStatus.TRADED) {
       throw new ConflictException("A traded listing cannot be withdrawn.");
     }
-    listing.withdraw(Now.of(clock));
-    listingRepository.save(listing);
+    if (listing.status() != ListingStatus.WITHDRAWN) {
+      listing.withdraw(Now.of(clock));
+      listingRepository.save(listing);
+    }
+    tradeClient.cancelOffers(id);
   }
 
   @Override

@@ -36,6 +36,7 @@ The unit tests need no Docker, database or network. They start the application c
 | `SUPABASE_URL` | Supabase project URL, for example `https://<ref>.supabase.co`. The JWT issuer and JWKS address are built from it. | none (`.env` locally) |
 | `INTERNAL_TOKEN` | Shared service-to-service secret for `/internal/**`. Secret. Startup fails when it is empty. | none (`.env` locally) |
 | `CORS_ALLOWED_ORIGINS` | Comma-separated origins allowed to call `/v1/**` from a browser. | none (`.env` locally) |
+| `TRADE_SERVICE_URL` | Base URL of trade-service, asked to cancel the offers of a withdrawn listing. Without it every withdrawal returns 503. | none (`.env` locally) |
 | `PHOTO_BUCKET` | The environment's S3 photo bucket. Startup fails when it is empty. Locally, the QA bucket. | none (`.env` locally) |
 | `AWS_REGION` | The photo bucket's AWS region. Startup fails when it is empty. | none (`.env` locally) |
 | `AWS_ACCESS_KEY_ID` | Access key ID of the environment's IAM user. Locally, the QA IAM user. Not checked at startup: a wrong or missing key shows as `photoBucket` `DOWN`. | none (`.env` locally) |

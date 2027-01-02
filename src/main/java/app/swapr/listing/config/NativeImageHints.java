@@ -1,5 +1,6 @@
 package app.swapr.listing.config;
 
+import app.swapr.listing.dto.CancelOffersRequest;
 import app.swapr.listing.dto.CandidateListing;
 import app.swapr.listing.dto.CandidateListings;
 import app.swapr.listing.dto.CategoryNode;
@@ -51,7 +52,7 @@ class NativeImageHints implements RuntimeHintsRegistrar {
         NearbyListingResponse.class, NearbyListingPage.class, NearbyHit.class, PhotoUploadRequest.class,
         PhotoUploadResponse.class, PhotoListRequest.class, PhotoResponse.class, TradeRequest.class,
         Condition.class, ValueBand.class, ListingStatus.class, CandidateHit.class, CandidateListing.class,
-        CandidateListings.class, OwnedListing.class, OwnedListings.class);
+        CandidateListings.class, OwnedListing.class, OwnedListings.class, CancelOffersRequest.class);
     hints.reflection().registerType(Geometry.class, MemberCategory.values());
     hints.reflection().registerType(Point.class, MemberCategory.values());
     hints.reflection().registerType(TypeReference.of("org.hibernate.spatial.HSMessageLogger_$logger"),
