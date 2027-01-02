@@ -38,6 +38,19 @@ public interface ListingRepository extends JpaRepository<Listing, UUID> {
   List<Listing> pageAfter(@Param("ownerId") UUID ownerId, @Param("createdAt") Instant createdAt,
       @Param("id") UUID id, Pageable page);
 
+  /** Returns an owner's newest available listings. */
+  @Query("select l from Listing l where l.ownerId = :ownerId "
+      + "and l.status = app.swapr.listing.model.ListingStatus.AVAILABLE order by l.createdAt desc, l.id desc")
+  List<Listing> availableFirstPage(@Param("ownerId") UUID ownerId, Pageable page);
+
+  /** Returns an owner's available listings that come after the given position in newest-first order. */
+  @Query("select l from Listing l where l.ownerId = :ownerId "
+      + "and l.status = app.swapr.listing.model.ListingStatus.AVAILABLE "
+      + "and (l.createdAt < :createdAt or (l.createdAt = :createdAt and l.id < :id)) "
+      + "order by l.createdAt desc, l.id desc")
+  List<Listing> availablePageAfter(@Param("ownerId") UUID ownerId, @Param("createdAt") Instant createdAt,
+      @Param("id") UUID id, Pageable page);
+
   /** Returns every available listing an owner has, newest first. */
   @Query("select l from Listing l where l.ownerId = :ownerId "
       + "and l.status = app.swapr.listing.model.ListingStatus.AVAILABLE order by l.createdAt desc, l.id desc")

@@ -7,6 +7,7 @@ import app.swapr.listing.dto.ListingResponse;
 import app.swapr.listing.dto.ListingView;
 import app.swapr.listing.dto.NearbyListingPage;
 import app.swapr.listing.dto.OwnedListings;
+import app.swapr.listing.dto.PublicListingPage;
 import app.swapr.listing.dto.TradeRequest;
 import app.swapr.listing.exception.ConflictException;
 import app.swapr.listing.exception.ForbiddenException;
@@ -43,6 +44,9 @@ public interface ListingService {
 
   /** Returns a page of the caller's listings in every status, newest first. */
   ListingPage mine(UUID callerId, String cursor, Integer limit) throws ValidationException;
+
+  /** Returns a page of one user's available listings in the public view, newest first. */
+  PublicListingPage availableListings(UUID userId, String cursor, String limit) throws ValidationException;
 
   /** Returns a page of other users' available listings within a radius of a point, nearest first. */
   NearbyListingPage nearby(UUID callerId, String bearerToken, String latitude, String longitude, String radiusKm,

@@ -49,6 +49,7 @@ YAML holds defaults only and reads every per-environment value from an environme
 - `/actuator/health/liveness` ignores the database and the bucket. Render's health check uses it, so a slow Neon wake-up or a brief S3 problem does not fail deploys or restart the instance.
 - `/v3/api-docs` serves the OpenAPI document without auth.
 - `/v1/**` needs a Supabase JWT: issuer `<SUPABASE_URL>/auth/v1`, audience `authenticated`, signed by a key from the project's JWKS. The `sub` claim is the user's UUID and the principal name.
+- `GET /v1/users/{userId}/listings?cursor=&limit=` returns `{items, nextCursor}`: one page of that user's `AVAILABLE` listings in the public view, newest first, with `distanceKm` null, also for the caller's own. `limit` is 1 to 50 and defaults to 20.
 - `POST /v1/listings/{id}/photos/uploads` with `{contentType, sizeBytes}` returns `{photoId, uploadUrl, headers, expiresAt}`. The client PUTs the file to `uploadUrl` with those headers within 10 minutes. The type is `image/jpeg`, `image/png` or `image/webp` and the size at most 5 MB (5 × 1024 × 1024 bytes).
 - `PUT /v1/listings/{id}/photos` with `{photoIds}` sets the listing's whole ordered list of at most 8 photos, cover first, and returns the owner's listing. Photo URLs in responses are presigned and valid for 1 hour.
 - The IAM user needs `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on the bucket's objects (`arn:aws:s3:::<bucket>/*`), besides `s3:ListBucket` on the bucket, which also serves the QA-only delete of a user's listings.
