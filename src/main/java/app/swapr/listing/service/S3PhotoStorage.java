@@ -89,11 +89,16 @@ class S3PhotoStorage implements PhotoStorage {
 
   @Override
   public void delete(UUID listingId, UUID photoId) {
-    deleteKey(key(listingId, photoId));
+    String key = key(listingId, photoId);
+    try {
+      deleteKey(key);
+    } catch (SdkException e) {
+      LOG.warn("Could not delete {}: S3 error code {}", key, errorCode(e), e);
+    }
   }
 
   @Override
-  public void deleteAll(UUID listingId) {
+  public void deleteAll(UUID listingId) throws PhotoStorageUnavailableException {
     ListObjectsV2Request request = ListObjectsV2Request.builder()
         .bucket(bucket)
         .prefix(prefix(listingId))
@@ -107,20 +112,17 @@ class S3PhotoStorage implements PhotoStorage {
         request = request.toBuilder().continuationToken(page.nextContinuationToken()).build();
       } while (page.isTruncated());
     } catch (SdkException e) {
-      LOG.warn("Could not list {}: S3 error code {}", prefix(listingId), errorCode(e), e);
+      LOG.error("Could not delete the files under {}: S3 error code {}", prefix(listingId), errorCode(e), e);
+      throw new PhotoStorageUnavailableException("Photo storage is unavailable.");
     }
   }
 
-  private void deleteKey(String key) {
-    try {
-      s3.deleteObject(DeleteObjectRequest.builder()
-          .bucket(bucket)
-          .key(key)
-          .overrideConfiguration(S3PhotoStorage::timeouts)
-          .build());
-    } catch (SdkException e) {
-      LOG.warn("Could not delete {}: S3 error code {}", key, errorCode(e), e);
-    }
+  private void deleteKey(String key) throws SdkException {
+    s3.deleteObject(DeleteObjectRequest.builder()
+        .bucket(bucket)
+        .key(key)
+        .overrideConfiguration(S3PhotoStorage::timeouts)
+        .build());
   }
 
   private static void timeouts(AwsRequestOverrideConfiguration.Builder override) {

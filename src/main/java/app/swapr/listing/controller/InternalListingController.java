@@ -1,8 +1,9 @@
 package app.swapr.listing.controller;
 
+import app.swapr.listing.exception.NotFoundException;
+import app.swapr.listing.exception.PhotoStorageUnavailableException;
 import app.swapr.listing.service.ListingService;
 import java.util.UUID;
-import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -11,7 +12,6 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@Profile("qa")
 @RequestMapping("/internal/v1/users")
 class InternalListingController {
 
@@ -23,7 +23,7 @@ class InternalListingController {
 
   @DeleteMapping("/{userId}/listings")
   @ResponseStatus(HttpStatus.NO_CONTENT)
-  void deleteListings(@PathVariable UUID userId) {
+  void deleteListings(@PathVariable UUID userId) throws NotFoundException, PhotoStorageUnavailableException {
     listingService.deleteAllByOwner(userId);
   }
 }

@@ -28,6 +28,7 @@ import app.swapr.listing.exception.ConflictException;
 import app.swapr.listing.exception.FieldError;
 import app.swapr.listing.exception.ForbiddenException;
 import app.swapr.listing.exception.NotFoundException;
+import app.swapr.listing.exception.PhotoStorageUnavailableException;
 import app.swapr.listing.exception.TaxonomyUnavailableException;
 import app.swapr.listing.exception.ValidationException;
 import app.swapr.listing.model.Condition;
@@ -58,6 +59,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Pageable;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionSynchronizationUtils;
@@ -93,6 +95,8 @@ class ListingServiceImplTest {
   @Mock
   private S3Client s3;
 
+  private final MockEnvironment environment = new MockEnvironment();
+
   private S3Presigner presigner;
 
   private ListingService listingService;
@@ -105,7 +109,7 @@ class ListingServiceImplTest {
         .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("key", "secret")))
         .build();
     listingService = new ListingServiceImpl(listingRepository, taxonomyClient,
-        new S3PhotoStorage(s3, presigner, "swapr-test-photos"), clock);
+        new S3PhotoStorage(s3, presigner, "swapr-test-photos"), clock, environment);
     TransactionSynchronizationManager.initSynchronization();
   }
 
@@ -884,36 +888,64 @@ class ListingServiceImplTest {
   }
 
   @Test
-  void deleteAllByOwnerRemovesTheListingsThenEveryFileUnderTheirPrefixesAfterTheCommit() {
+  void deleteAllByOwnerRemovesEveryFileUnderTheListingPrefixesAndThenTheListings() {
+    environment.setActiveProfiles("qa");
     UUID other = UUID.randomUUID();
     when(listingRepository.idsByOwner(OWNER)).thenReturn(List.of(LISTING_ID, other));
     final String prefix = "listings/" + LISTING_ID + "/";
-
-    listingService.deleteAllByOwner(OWNER);
-
-    verify(listingRepository).deleteAllByOwner(OWNER);
-    verifyNoInteractions(s3);
+    final String otherPrefix = "listings/" + other + "/";
     when(s3.listObjectsV2(any(ListObjectsV2Request.class))).thenAnswer(call -> {
       ListObjectsV2Request request = call.getArgument(0);
-      if (!request.prefix().equals(prefix)) {
-        throw SdkClientException.create("unreachable");
+      if (request.prefix().equals(otherPrefix)) {
+        return page(otherPrefix + "c", null);
       }
       return request.continuationToken() == null
           ? page(prefix + "a", "more")
           : page(prefix + "b", null);
     });
-    when(s3.deleteObject(any(DeleteObjectRequest.class))).thenThrow(SdkClientException.create("unreachable"));
 
-    TransactionSynchronizationUtils.triggerAfterCommit();
+    listingService.deleteAllByOwner(OWNER);
 
     ArgumentCaptor<DeleteObjectRequest> deleted = ArgumentCaptor.forClass(DeleteObjectRequest.class);
-    verify(s3, times(2)).deleteObject(deleted.capture());
+    verify(s3, times(3)).deleteObject(deleted.capture());
     assertThat(deleted.getAllValues()).extracting(DeleteObjectRequest::key)
-        .containsExactly(prefix + "a", prefix + "b");
-    ArgumentCaptor<ListObjectsV2Request> listed = ArgumentCaptor.forClass(ListObjectsV2Request.class);
-    verify(s3, times(3)).listObjectsV2(listed.capture());
-    assertThat(listed.getAllValues()).extracting(ListObjectsV2Request::prefix)
-        .contains("listings/" + other + "/");
+        .containsExactly(prefix + "a", prefix + "b", otherPrefix + "c");
+    verify(listingRepository).deleteAllByOwner(OWNER);
+  }
+
+  @Test
+  void deleteAllByOwnerKeepsTheListingsWhenTheirFilesCannotBeListed() {
+    environment.setActiveProfiles("qa");
+    when(listingRepository.idsByOwner(OWNER)).thenReturn(List.of(LISTING_ID));
+    when(s3.listObjectsV2(any(ListObjectsV2Request.class))).thenThrow(SdkClientException.create("unreachable"));
+
+    assertThatThrownBy(() -> listingService.deleteAllByOwner(OWNER))
+        .isInstanceOf(PhotoStorageUnavailableException.class);
+
+    verify(listingRepository, never()).deleteAllByOwner(any());
+  }
+
+  @Test
+  void deleteAllByOwnerKeepsTheListingsWhenOneFileCannotBeDeleted() {
+    environment.setActiveProfiles("qa");
+    when(listingRepository.idsByOwner(OWNER)).thenReturn(List.of(LISTING_ID));
+    when(s3.listObjectsV2(any(ListObjectsV2Request.class))).thenReturn(page("listings/" + LISTING_ID + "/a", null));
+    when(s3.deleteObject(any(DeleteObjectRequest.class))).thenThrow(SdkClientException.create("unreachable"));
+
+    assertThatThrownBy(() -> listingService.deleteAllByOwner(OWNER))
+        .isInstanceOf(PhotoStorageUnavailableException.class);
+
+    verify(listingRepository, never()).deleteAllByOwner(any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"local", "prod"})
+  void deleteAllByOwnerIsNotFoundOutsideQaAndDeletesNothing(String profile) {
+    environment.setActiveProfiles(profile);
+
+    assertThatThrownBy(() -> listingService.deleteAllByOwner(OWNER)).isInstanceOf(NotFoundException.class);
+
+    verifyNoInteractions(listingRepository, s3);
   }
 
   private static ListObjectsV2Response page(String key, String nextToken) {
