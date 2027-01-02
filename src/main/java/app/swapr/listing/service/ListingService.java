@@ -11,6 +11,7 @@ import app.swapr.listing.dto.TradeRequest;
 import app.swapr.listing.exception.ConflictException;
 import app.swapr.listing.exception.ForbiddenException;
 import app.swapr.listing.exception.NotFoundException;
+import app.swapr.listing.exception.PhotoStorageUnavailableException;
 import app.swapr.listing.exception.TaxonomyUnavailableException;
 import app.swapr.listing.exception.ValidationException;
 import java.util.UUID;
@@ -54,6 +55,6 @@ public interface ListingService {
   /** Returns every available listing of one user, newest first. */
   OwnedListings availableByOwner(String userId) throws ValidationException;
 
-  /** Hard-deletes every listing the user owns. */
-  void deleteAllByOwner(UUID ownerId);
+  /** Hard-deletes every listing the user owns, with its photo files. Works only under the {@code qa} profile. */
+  void deleteAllByOwner(UUID ownerId) throws NotFoundException, PhotoStorageUnavailableException;
 }

@@ -21,8 +21,8 @@ public interface PhotoStorage {
   /** Deletes one photo's file; a failure is logged, not thrown. */
   void delete(UUID listingId, UUID photoId);
 
-  /** Deletes every file stored for the listing; a failure is logged, not thrown. */
-  void deleteAll(UUID listingId);
+  /** Deletes every file stored for the listing. */
+  void deleteAll(UUID listingId) throws PhotoStorageUnavailableException;
 
   /** What storage holds about a file, with the bytes it starts with. */
   record StoredFile(String contentType, long sizeBytes, byte[] start) {

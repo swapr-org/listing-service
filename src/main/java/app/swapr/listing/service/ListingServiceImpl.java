@@ -17,6 +17,7 @@ import app.swapr.listing.exception.ConflictException;
 import app.swapr.listing.exception.FieldError;
 import app.swapr.listing.exception.ForbiddenException;
 import app.swapr.listing.exception.NotFoundException;
+import app.swapr.listing.exception.PhotoStorageUnavailableException;
 import app.swapr.listing.exception.TaxonomyUnavailableException;
 import app.swapr.listing.exception.ValidationException;
 import app.swapr.listing.model.Condition;
@@ -43,6 +44,8 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -70,13 +73,15 @@ class ListingServiceImpl implements ListingService {
   private final TaxonomyClient taxonomyClient;
   private final PhotoStorage photoStorage;
   private final Clock clock;
+  private final Environment environment;
 
   ListingServiceImpl(ListingRepository listingRepository, TaxonomyClient taxonomyClient, PhotoStorage photoStorage,
-      Clock clock) {
+      Clock clock, Environment environment) {
     this.listingRepository = listingRepository;
     this.taxonomyClient = taxonomyClient;
     this.photoStorage = photoStorage;
     this.clock = clock;
+    this.environment = environment;
   }
 
   @Override
@@ -365,10 +370,12 @@ class ListingServiceImpl implements ListingService {
   }
 
   @Override
-  public void deleteAllByOwner(UUID ownerId) {
-    List<UUID> ids = listingRepository.idsByOwner(ownerId);
+  public void deleteAllByOwner(UUID ownerId) throws NotFoundException, PhotoStorageUnavailableException {
+    if (!environment.acceptsProfiles(Profiles.of("qa"))) {
+      throw new NotFoundException("This endpoint is only available in qa.");
+    }
+    listingRepository.idsByOwner(ownerId).forEach(photoStorage::deleteAll);
     listingRepository.deleteAllByOwner(ownerId);
-    AfterCommit.run(() -> ids.forEach(photoStorage::deleteAll));
   }
 
   private Listing.Details validDetails(String bearerToken, ListingRequest request, LocationRequest location)
