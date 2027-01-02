@@ -22,6 +22,7 @@ import app.swapr.listing.dto.NearbyListingPage;
 import app.swapr.listing.dto.NearbyListingResponse;
 import app.swapr.listing.dto.OwnedListing;
 import app.swapr.listing.dto.PhotoResponse;
+import app.swapr.listing.dto.PublicListingPage;
 import app.swapr.listing.dto.PublicListingResponse;
 import app.swapr.listing.dto.TradeRequest;
 import app.swapr.listing.exception.ConflictException;
@@ -521,6 +522,69 @@ class ListingServiceImplTest {
         .isInstanceOf(ValidationException.class)
         .extracting(e -> ((ValidationException) e).errors())
         .isEqualTo(List.of(new FieldError("cursor", "is not a valid cursor")));
+  }
+
+  @Test
+  void availableListingsShowThePublicViewWithoutDistance() {
+    Listing own = listingWithId(LISTING_ID);
+    when(listingRepository.availableFirstPage(eq(OWNER), any())).thenReturn(List.of(own));
+
+    PublicListingPage page = listingService.availableListings(OWNER, null, null);
+
+    assertThat(page.items()).singleElement().satisfies(item -> {
+      assertThat(item.id()).isEqualTo(LISTING_ID);
+      assertThat(item.distanceKm()).isNull();
+    });
+    assertThat(page.nextCursor()).isNull();
+  }
+
+  @Test
+  void availableListingsDefaultToTwentyAndGiveCursorWhenThereIsMore() {
+    List<Listing> rows = listings(21);
+    when(listingRepository.availableFirstPage(eq(OWNER), any())).thenReturn(rows);
+
+    PublicListingPage page = listingService.availableListings(OWNER, null, null);
+
+    ArgumentCaptor<Pageable> size = ArgumentCaptor.forClass(Pageable.class);
+    verify(listingRepository).availableFirstPage(eq(OWNER), size.capture());
+    assertThat(size.getValue().getPageSize()).isEqualTo(21);
+    assertThat(page.items()).hasSize(20);
+    Listing last = rows.get(19);
+    assertThat(decode(page.nextCursor())).isEqualTo(last.createdAt() + "|" + last.id());
+  }
+
+  @Test
+  void availableListingsContinueAfterCursorAndEndWithNullCursor() {
+    Instant at = Instant.parse("2026-01-05T08:00:00.123456Z");
+    UUID after = UUID.randomUUID();
+    String cursor = Base64.getUrlEncoder().withoutPadding()
+        .encodeToString((at + "|" + after).getBytes(StandardCharsets.UTF_8));
+    when(listingRepository.availablePageAfter(eq(OWNER), eq(at), eq(after), any())).thenReturn(listings(2));
+
+    PublicListingPage page = listingService.availableListings(OWNER, cursor, "2");
+
+    assertThat(page.items()).hasSize(2);
+    assertThat(page.nextCursor()).isNull();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"0", "51", "-1", "2.5", "ten"})
+  void availableListingsRejectLimitThatIsNotWholeNumberFromOneToFifty(String limit) {
+    assertThat(errorsOf(() -> listingService.availableListings(OWNER, null, limit)))
+        .containsExactly(new FieldError("limit", "must be a whole number from 1 to 50"));
+  }
+
+  @Test
+  void availableListingsRejectMalformedCursor() {
+    assertThat(errorsOf(() -> listingService.availableListings(OWNER, "!!!", null)))
+        .containsExactly(new FieldError("cursor", "is not a valid cursor"));
+  }
+
+  @Test
+  void availableListingsReportBadLimitAndCursorTogether() {
+    assertThat(errorsOf(() -> listingService.availableListings(OWNER, "!!!", "0"))).containsExactlyInAnyOrder(
+        new FieldError("limit", "must be a whole number from 1 to 50"),
+        new FieldError("cursor", "is not a valid cursor"));
   }
 
   @Test

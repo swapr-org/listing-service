@@ -11,6 +11,7 @@ import app.swapr.listing.dto.NearbyListingPage;
 import app.swapr.listing.dto.NearbyListingResponse;
 import app.swapr.listing.dto.OwnedListing;
 import app.swapr.listing.dto.OwnedListings;
+import app.swapr.listing.dto.PublicListingPage;
 import app.swapr.listing.dto.PublicListingResponse;
 import app.swapr.listing.dto.TradeRequest;
 import app.swapr.listing.exception.ConflictException;
@@ -165,10 +166,7 @@ class ListingServiceImpl implements ListingService {
     if (size < 1 || size > MAX_LIMIT) {
       errors.add(limitError());
     }
-    Optional<Position> after = cursor == null ? Optional.empty() : Position.decode(cursor);
-    if (cursor != null && after.isEmpty()) {
-      errors.add(new FieldError("cursor", "is not a valid cursor"));
-    }
+    Optional<Position> after = cursorPosition(cursor, errors);
     if (!errors.isEmpty()) {
       throw new ValidationException(errors);
     }
@@ -176,11 +174,27 @@ class ListingServiceImpl implements ListingService {
     List<Listing> rows = after
         .map(p -> listingRepository.pageAfter(callerId, p.createdAt(), p.id(), window))
         .orElseGet(() -> listingRepository.firstPage(callerId, window));
-    List<Listing> items = rows.size() > size ? rows.subList(0, size) : rows;
-    String nextCursor = rows.size() > size ? Position.of(items.get(size - 1)).encode() : null;
-    List<ListingResponse> responses = items.stream()
+    List<ListingResponse> responses = firstOf(rows, size).stream()
         .map(listing -> ListingResponse.from(listing, photoStorage::presignDownload)).toList();
-    return new ListingPage(responses, nextCursor);
+    return new ListingPage(responses, cursorAfter(rows, size));
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public PublicListingPage availableListings(UUID userId, String cursor, String limit) throws ValidationException {
+    List<FieldError> errors = new ArrayList<>();
+    final Integer size = requestedSize(limit, errors);
+    Optional<Position> after = cursorPosition(cursor, errors);
+    if (!errors.isEmpty()) {
+      throw new ValidationException(errors);
+    }
+    PageRequest window = PageRequest.ofSize(size + 1);
+    List<Listing> rows = after
+        .map(p -> listingRepository.availablePageAfter(userId, p.createdAt(), p.id(), window))
+        .orElseGet(() -> listingRepository.availableFirstPage(userId, window));
+    List<PublicListingResponse> items = firstOf(rows, size).stream()
+        .map(listing -> PublicListingResponse.from(listing, photoStorage::presignDownload, null)).toList();
+    return new PublicListingPage(items, cursorAfter(rows, size));
   }
 
   @Override
@@ -192,10 +206,7 @@ class ListingServiceImpl implements ListingService {
     final Double lat = browseCoordinate(latitude, "latitude", MAX_LATITUDE, errors);
     final Double lon = browseCoordinate(longitude, "longitude", MAX_LONGITUDE, errors);
     final Integer radius = browseRadius(radiusKm, errors);
-    Integer size = limit == null ? Integer.valueOf(DEFAULT_LIMIT) : wholeNumber(limit, MAX_LIMIT);
-    if (size == null) {
-      errors.add(limitError());
-    }
+    final Integer size = requestedSize(limit, errors);
     Optional<DistancePosition> after = cursor == null ? Optional.empty() : DistancePosition.decode(cursor);
     if (cursor != null && after.isEmpty()) {
       errors.add(new FieldError("cursor", "is not a valid cursor"));
@@ -297,6 +308,33 @@ class ListingServiceImpl implements ListingService {
       nextCursor = new DistancePosition(last.getDistance(), last.getId()).encode();
     }
     return new NearbyListingPage(items, nextCursor);
+  }
+
+  private static Integer requestedSize(String limit, List<FieldError> errors) {
+    if (limit == null) {
+      return DEFAULT_LIMIT;
+    }
+    Integer size = wholeNumber(limit, MAX_LIMIT);
+    if (size == null) {
+      errors.add(limitError());
+    }
+    return size;
+  }
+
+  private static Optional<Position> cursorPosition(String cursor, List<FieldError> errors) {
+    Optional<Position> position = cursor == null ? Optional.empty() : Position.decode(cursor);
+    if (cursor != null && position.isEmpty()) {
+      errors.add(new FieldError("cursor", "is not a valid cursor"));
+    }
+    return position;
+  }
+
+  private static List<Listing> firstOf(List<Listing> rows, int size) {
+    return rows.size() > size ? rows.subList(0, size) : rows;
+  }
+
+  private static String cursorAfter(List<Listing> rows, int size) {
+    return rows.size() > size ? Position.of(rows.get(size - 1)).encode() : null;
   }
 
   private static FieldError limitError() {
