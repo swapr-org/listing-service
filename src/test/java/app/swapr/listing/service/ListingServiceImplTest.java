@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -30,6 +31,7 @@ import app.swapr.listing.exception.ForbiddenException;
 import app.swapr.listing.exception.NotFoundException;
 import app.swapr.listing.exception.PhotoStorageUnavailableException;
 import app.swapr.listing.exception.TaxonomyUnavailableException;
+import app.swapr.listing.exception.TradeServiceUnavailableException;
 import app.swapr.listing.exception.ValidationException;
 import app.swapr.listing.model.Condition;
 import app.swapr.listing.model.Listing;
@@ -95,6 +97,9 @@ class ListingServiceImplTest {
   @Mock
   private S3Client s3;
 
+  @Mock
+  private TradeClient tradeClient;
+
   private final MockEnvironment environment = new MockEnvironment();
 
   private S3Presigner presigner;
@@ -109,7 +114,7 @@ class ListingServiceImplTest {
         .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("key", "secret")))
         .build();
     listingService = new ListingServiceImpl(listingRepository, taxonomyClient,
-        new S3PhotoStorage(s3, presigner, "swapr-test-photos"), clock, environment);
+        new S3PhotoStorage(s3, presigner, "swapr-test-photos"), tradeClient, clock, environment);
     TransactionSynchronizationManager.initSynchronization();
   }
 
@@ -427,15 +432,17 @@ class ListingServiceImplTest {
     assertThat(saved.getValue().status()).isEqualTo(ListingStatus.WITHDRAWN);
     assertThat(saved.getValue().updatedAt()).isEqualTo(NOW);
     verify(listingRepository, never()).delete(any());
+    verify(tradeClient).cancelOffers(LISTING_ID);
   }
 
   @Test
-  void withdrawingWithdrawnListingChangesNothing() {
+  void withdrawingWithdrawnListingOnlyCancelsItsOffersAgain() {
     when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(withdrawn(listing(OWNER))));
 
     listingService.withdraw(OWNER, LISTING_ID);
 
     verify(listingRepository, never()).save(any());
+    verify(tradeClient).cancelOffers(LISTING_ID);
   }
 
   @Test
@@ -445,6 +452,7 @@ class ListingServiceImplTest {
     when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing));
 
     assertThatThrownBy(() -> listingService.withdraw(OWNER, LISTING_ID)).isInstanceOf(ConflictException.class);
+    verifyNoInteractions(tradeClient);
   }
 
   @Test
@@ -457,6 +465,20 @@ class ListingServiceImplTest {
 
     assertThatThrownBy(() -> listingService.withdraw(OTHER, LISTING_ID)).isInstanceOf(NotFoundException.class);
     verify(listingRepository, never()).save(any());
+    verifyNoInteractions(tradeClient);
+  }
+
+  @Test
+  void withdrawKeepsTheListingWithdrawnWhenItsOffersCannotBeCancelled() {
+    Listing listing = listing(OWNER);
+    when(listingRepository.findById(LISTING_ID)).thenReturn(Optional.of(listing));
+    TradeServiceUnavailableException failure = new TradeServiceUnavailableException("Down.");
+    doThrow(failure).when(tradeClient).cancelOffers(LISTING_ID);
+
+    assertThatThrownBy(() -> listingService.withdraw(OWNER, LISTING_ID)).isSameAs(failure);
+
+    verify(listingRepository).save(listing);
+    assertThat(listing.status()).isEqualTo(ListingStatus.WITHDRAWN);
   }
 
   @Test
